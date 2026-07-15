@@ -8,9 +8,11 @@ A local-first web gallery for Codex and AI-generated images. It scans folders yo
 ## Highlights
 
 - Add, edit, remove, and select a default scan path
+- Browse an expandable folder tree for every scan root and filter a folder with all descendants
 - Search filenames, paths, categories, tags, and generation prompts
 - Read prompt metadata from adjacent JSON sidecar files
 - Favorite images and edit per-image tags
+- Select visible images to add tags or move them to the recoverable trash in batches
 - Search, rename, and delete tags from a central tag manager
 - Fit portrait, landscape, ultra-wide, and ultra-tall images in the preview
 - Generate local WebP thumbnails and load large libraries incrementally

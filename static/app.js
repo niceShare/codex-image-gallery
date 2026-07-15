@@ -54,6 +54,18 @@ const elements = {
   saveTagRename: $("#saveTagRename"),
   emptyTrash: $("#emptyTrashButton"),
   activeFilters: $("#activeFilters"),
+  batchBar: $("#batchBar"),
+  selectAllVisible: $("#selectAllVisible"),
+  selectedCount: $("#selectedCount"),
+  batchTagButton: $("#batchTagButton"),
+  batchDeleteButton: $("#batchDeleteButton"),
+  clearSelectionButton: $("#clearSelectionButton"),
+  batchTagDialog: $("#batchTagDialog"),
+  batchTagForm: $("#batchTagForm"),
+  batchTagSummary: $("#batchTagSummary"),
+  batchTagInput: $("#batchTagInput"),
+  cancelBatchTag: $("#cancelBatchTag"),
+  saveBatchTags: $("#saveBatchTags"),
   sentinel: $("#loadMoreSentinel"),
   preview: $("#previewDialog"),
   previewStage: $("#previewStage"),
@@ -90,6 +102,13 @@ const state = {
   view: "all",
   items: [],
   categories: [],
+  folderTree: [],
+  folderRootId: "",
+  folderPath: "",
+  folderLabel: "",
+  expandedFolders: new Set(),
+  knownFolderRoots: new Set(),
+  selectedKeys: new Set(),
   total: 0,
   libraryTotal: 0,
   favoriteCount: 0,
@@ -201,6 +220,15 @@ function updateGlobalStats(payload) {
   state.trashCount = payload.trashCount ?? state.trashCount;
   state.totalSizeLabel = payload.totalSizeLabel ?? state.totalSizeLabel;
   state.categories = payload.categories ?? state.categories;
+  if (payload.folders) {
+    for (const root of payload.folders) {
+      if (!state.knownFolderRoots.has(root.id)) {
+        state.knownFolderRoots.add(root.id);
+        state.expandedFolders.add(root.id);
+      }
+    }
+    state.folderTree = payload.folders;
+  }
   state.paths = payload.paths ?? state.paths;
   elements.allCount.textContent = state.libraryTotal.toLocaleString("zh-CN");
   elements.favoriteCount.textContent = state.favoriteCount.toLocaleString("zh-CN");
@@ -208,7 +236,7 @@ function updateGlobalStats(payload) {
   const pathCount = state.paths.length || 1;
   elements.librarySummary.textContent = `${state.libraryTotal.toLocaleString("zh-CN")} 张，${state.totalSizeLabel}，${pathCount} 个目录`;
   updateDefaultPathDisplay();
-  renderCategories();
+  renderFolders();
 }
 
 function updateDefaultPathDisplay() {
@@ -218,27 +246,88 @@ function updateDefaultPathDisplay() {
   elements.rootPath.title = defaultPath.path;
 }
 
-function renderCategories() {
+function folderDisplay(item) {
+  const hierarchy = item.folderPath
+    ? item.folderPath.split("/").filter(Boolean).join(" / ")
+    : "根目录";
+  return `${item.rootLabel} / ${hierarchy}`;
+}
+
+function renderFolders() {
   elements.categoryList.replaceChildren();
-  for (const category of state.categories) {
-    if (!category.count) continue;
+  const fragment = document.createDocumentFragment();
+
+  const renderNode = (node, depth = 0) => {
+    const wrapper = document.createElement("div");
+    wrapper.className = "folder-node";
+
+    const row = document.createElement("div");
+    row.className = "folder-row";
+    row.style.setProperty("--folder-depth", String(depth));
+    const hasChildren = node.children?.length > 0;
+    const expanded = state.expandedFolders.has(node.id);
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = `folder-toggle${hasChildren ? "" : " is-empty"}`;
+    toggle.textContent = hasChildren ? (expanded ? "−" : "+") : "";
+    toggle.disabled = !hasChildren;
+    if (!hasChildren) toggle.tabIndex = -1;
+    toggle.setAttribute("aria-label", `${expanded ? "收起" : "展开"}${node.name}`);
+    toggle.setAttribute("aria-expanded", String(expanded));
+
     const button = document.createElement("button");
     button.type = "button";
-    button.className = `category-button${state.category === category.name ? " is-active" : ""}`;
-    button.title = category.name;
+    const active = state.folderRootId === node.rootId && state.folderPath === node.path;
+    button.className = `folder-button${active ? " is-active" : ""}`;
+    const hierarchy = node.path ? node.path.split("/").join(" / ") : "全部文件夹";
+    button.title = `${node.name} · ${hierarchy}`;
     const label = document.createElement("span");
-    label.textContent = category.name;
+    label.textContent = node.name;
     const count = document.createElement("strong");
-    count.textContent = category.count.toLocaleString("zh-CN");
+    count.textContent = node.count.toLocaleString("zh-CN");
     button.append(label, count);
     button.addEventListener("click", () => {
-      state.category = state.category === category.name ? "" : category.name;
+      if (active) {
+        state.folderRootId = "";
+        state.folderPath = "";
+        state.folderLabel = "";
+      } else {
+        state.folderRootId = node.rootId;
+        state.folderPath = node.path;
+        const root = state.folderTree.find((candidate) => candidate.rootId === node.rootId);
+        state.folderLabel = node.path
+          ? `${root?.name || node.name} / ${node.path.split("/").join(" / ")}`
+          : node.name;
+      }
       if (state.view === "trash") switchView("all");
       else loadImages(true);
     });
-    elements.categoryList.append(button);
-  }
-  elements.clearCategory.hidden = !state.category;
+    row.append(toggle, button);
+    wrapper.append(row);
+
+    if (hasChildren) {
+      const children = document.createElement("div");
+      children.className = "folder-children";
+      children.hidden = !expanded;
+      for (const child of node.children) children.append(renderNode(child, depth + 1));
+      wrapper.append(children);
+      toggle.addEventListener("click", () => {
+        const nextExpanded = !state.expandedFolders.has(node.id);
+        if (nextExpanded) state.expandedFolders.add(node.id);
+        else state.expandedFolders.delete(node.id);
+        toggle.textContent = nextExpanded ? "−" : "+";
+        toggle.setAttribute("aria-expanded", String(nextExpanded));
+        toggle.setAttribute("aria-label", `${nextExpanded ? "收起" : "展开"}${node.name}`);
+        children.hidden = !nextExpanded;
+      });
+    }
+    return wrapper;
+  };
+
+  for (const root of state.folderTree) fragment.append(renderNode(root));
+  elements.categoryList.append(fragment);
+  elements.clearCategory.hidden = !state.folderRootId;
 }
 
 function renderScanPaths() {
@@ -419,7 +508,7 @@ async function pickScanPath() {
 
 function renderActiveFilters() {
   const filters = [];
-  if (state.category) filters.push({ key: "category", label: `分类：${state.category}` });
+  if (state.folderRootId) filters.push({ key: "folder", label: `文件夹：${state.folderLabel}` });
   if (state.query) filters.push({ key: "query", label: `搜索：${state.query}` });
   if (state.promptOnly) filters.push({ key: "prompt", label: "有提示词" });
   elements.activeFilters.replaceChildren();
@@ -433,7 +522,11 @@ function renderActiveFilters() {
     close.textContent = "×";
     close.setAttribute("aria-label", `移除${filter.label}`);
     close.addEventListener("click", () => {
-      if (filter.key === "category") state.category = "";
+      if (filter.key === "folder") {
+        state.folderRootId = "";
+        state.folderPath = "";
+        state.folderLabel = "";
+      }
       if (filter.key === "query") {
         state.query = "";
         elements.search.value = "";
@@ -452,7 +545,7 @@ function renderActiveFilters() {
 
 function updateViewHeading() {
   const titles = {
-    all: state.category || "全部图片",
+    all: state.folderLabel || "全部图片",
     favorites: "我的收藏",
     trash: "回收站",
   };
@@ -491,7 +584,7 @@ function showEmptyIfNeeded() {
     elements.emptyText.textContent = "从图库删除的图片会先移动到这里，不会立即永久删除。";
   } else {
     elements.emptyTitle.textContent = "没有找到图片";
-    elements.emptyText.textContent = "换一个关键词或分类试试。";
+    elements.emptyText.textContent = "换一个关键词或文件夹试试。";
   }
   $("#resetFiltersButton").hidden = state.view === "trash";
 }
@@ -540,8 +633,79 @@ function renderCardTags(container, tags = []) {
   container.hidden = tags.length === 0;
 }
 
+function renderBatchBar() {
+  const availableKeys = new Set(state.items.map((item) => item.key).filter(Boolean));
+  for (const key of [...state.selectedKeys]) {
+    if (!availableKeys.has(key)) state.selectedKeys.delete(key);
+  }
+  const count = state.selectedKeys.size;
+  const selectableCount = availableKeys.size;
+  elements.batchBar.hidden = state.view === "trash" || selectableCount === 0;
+  elements.selectedCount.textContent = `已选 ${count.toLocaleString("zh-CN")} 张`;
+  elements.batchTagButton.disabled = count === 0;
+  elements.batchDeleteButton.disabled = count === 0;
+  elements.clearSelectionButton.disabled = count === 0;
+  elements.selectAllVisible.checked = selectableCount > 0 && count === selectableCount;
+  elements.selectAllVisible.indeterminate = count > 0 && count < selectableCount;
+}
+
+function setItemSelected(item, selected) {
+  if (!item?.key) return;
+  if (selected) state.selectedKeys.add(item.key);
+  else state.selectedKeys.delete(item.key);
+  const card = elements.gallery.querySelector(`[data-id="${item.id}"]`);
+  card?.classList.toggle("is-selected", selected);
+  const checkbox = card?.querySelector(".card-select input");
+  if (checkbox) checkbox.checked = selected;
+  renderBatchBar();
+}
+
+function clearSelection(updateCards = true) {
+  state.selectedKeys.clear();
+  if (updateCards) {
+    $$(".image-card.is-selected", elements.gallery).forEach((card) => {
+      card.classList.remove("is-selected");
+    });
+    $$(".card-select input", elements.gallery).forEach((checkbox) => {
+      checkbox.checked = false;
+    });
+  }
+  renderBatchBar();
+}
+
+function selectAllVisible(checked) {
+  state.selectedKeys.clear();
+  if (checked) {
+    for (const item of state.items) {
+      if (item.key) state.selectedKeys.add(item.key);
+    }
+  }
+  const itemsById = new Map(state.items.map((item) => [item.id, item]));
+  $$(".image-card", elements.gallery).forEach((card) => {
+    const item = itemsById.get(card.dataset.id);
+    const selected = Boolean(item?.key && state.selectedKeys.has(item.key));
+    card.classList.toggle("is-selected", selected);
+    const checkbox = card.querySelector(".card-select input");
+    if (checkbox) checkbox.checked = selected;
+  });
+  renderBatchBar();
+}
+
 function createImageCard(item) {
   const { card, media } = cardBase(item);
+  const selection = document.createElement("label");
+  selection.className = "card-select";
+  selection.title = `选择 ${item.name}`;
+  const checkbox = document.createElement("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = state.selectedKeys.has(item.key);
+  checkbox.setAttribute("aria-label", `选择 ${item.name}`);
+  const selectionMark = document.createElement("span");
+  selectionMark.setAttribute("aria-hidden", "true");
+  selection.append(checkbox, selectionMark);
+  selection.addEventListener("click", (event) => event.stopPropagation());
+  checkbox.addEventListener("change", () => setItemSelected(item, checkbox.checked));
+  card.classList.toggle("is-selected", checkbox.checked);
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "card-delete";
@@ -560,7 +724,7 @@ function createImageCard(item) {
     event.stopPropagation();
     await toggleFavorite(item);
   });
-  media.append(remove, favorite);
+  media.append(selection, remove, favorite);
 
   const body = document.createElement("div");
   body.className = "card-body";
@@ -571,7 +735,8 @@ function createImageCard(item) {
   const meta = document.createElement("div");
   meta.className = "card-meta";
   const category = document.createElement("span");
-  category.textContent = item.category;
+  category.textContent = item.folderPath || "根目录";
+  category.title = folderDisplay(item);
   const right = document.createElement("span");
   if (item.hasPrompt) {
     right.className = "prompt-indicator";
@@ -588,6 +753,7 @@ function createImageCard(item) {
 
   card.addEventListener("click", () => openPreview(item));
   card.addEventListener("keydown", (event) => {
+    if (event.target !== card) return;
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       openPreview(item);
@@ -650,6 +816,7 @@ function renderPage(items, reset) {
   }
   elements.gallery.append(fragment);
   elements.gallery.hidden = false;
+  renderBatchBar();
 }
 
 async function loadImages(reset = false) {
@@ -660,9 +827,11 @@ async function loadImages(reset = false) {
   if ((state.loading && !reset) || (!reset && state.exhausted)) return;
   const requestId = ++state.requestId;
   if (reset) {
+    state.selectedKeys.clear();
     state.offset = 0;
     state.exhausted = false;
     state.items = [];
+    renderBatchBar();
     elements.empty.hidden = true;
     elements.error.hidden = true;
   }
@@ -674,6 +843,8 @@ async function loadImages(reset = false) {
     limit: String(state.limit),
     q: state.query,
     category: state.category,
+    rootId: state.folderRootId,
+    folder: state.folderPath,
     favorite: state.view === "favorites" ? "1" : "0",
     hasPrompt: state.promptOnly ? "1" : "0",
     sort: state.sort,
@@ -706,6 +877,8 @@ async function loadImages(reset = false) {
 async function loadTrash(reset = true) {
   if (state.loading && !reset) return;
   const requestId = ++state.requestId;
+  state.selectedKeys.clear();
+  renderBatchBar();
   setLoading(true, reset);
   elements.empty.hidden = true;
   elements.error.hidden = true;
@@ -738,6 +911,9 @@ function switchView(view) {
   state.view = view;
   if (view === "trash") {
     state.category = "";
+    state.folderRootId = "";
+    state.folderPath = "";
+    state.folderLabel = "";
     state.promptOnly = false;
     elements.promptFilter.setAttribute("aria-pressed", "false");
   }
@@ -774,8 +950,10 @@ async function toggleFavorite(item) {
     }
     if (state.view === "favorites" && !item.favorite && !elements.preview.open) {
       state.items = state.items.filter((candidate) => candidate.key !== item.key);
+      state.selectedKeys.delete(item.key);
       card?.remove();
       state.total = Math.max(0, state.total - 1);
+      renderBatchBar();
       updateResultSummary();
       showEmptyIfNeeded();
     }
@@ -1041,7 +1219,7 @@ async function openPreview(item) {
   elements.previewImage.style.height = "";
   elements.previewImage.removeAttribute("src");
   elements.detailName.textContent = item.stem;
-  elements.detailCategory.textContent = `${item.rootLabel} / ${item.category} / ${item.collection}`;
+  elements.detailCategory.textContent = folderDisplay(item);
   elements.detailSize.textContent = item.sizeLabel;
   elements.detailDate.textContent = formatDate(item.modifiedAt, true);
   elements.detailDimensions.textContent = "读取中";
@@ -1058,7 +1236,7 @@ async function openPreview(item) {
     state.previewItem = payload.item;
     const detail = payload.item;
     elements.detailName.textContent = detail.stem;
-    elements.detailCategory.textContent = `${detail.rootLabel} / ${detail.category} / ${detail.collection}`;
+    elements.detailCategory.textContent = folderDisplay(detail);
     elements.detailSize.textContent = detail.sizeLabel;
     elements.detailDate.textContent = formatDate(detail.modifiedAt, true);
     elements.detailPrompt.textContent = detail.prompt || "这张图片没有找到提示词侧车记录。";
@@ -1128,6 +1306,106 @@ async function deleteImage(item) {
     await loadImages(true);
   } catch (error) {
     toast(error.message, true);
+  }
+}
+
+function selectedKeyChunks() {
+  const keys = [...state.selectedKeys];
+  const chunks = [];
+  for (let index = 0; index < keys.length; index += 1000) {
+    chunks.push(keys.slice(index, index + 1000));
+  }
+  return chunks;
+}
+
+function openBatchTagDialog() {
+  if (!state.selectedKeys.size) return;
+  elements.batchTagInput.value = "";
+  elements.batchTagSummary.textContent = `为已选的 ${state.selectedKeys.size.toLocaleString("zh-CN")} 张图片添加标签，原有标签会保留。`;
+  elements.batchTagDialog.showModal();
+  window.setTimeout(() => elements.batchTagInput.focus(), 0);
+}
+
+async function saveBatchTags(event) {
+  event.preventDefault();
+  if (!state.selectedKeys.size) return;
+  const tags = elements.batchTagInput.value.trim();
+  if (!tags) return;
+  const original = elements.saveBatchTags.textContent;
+  elements.saveBatchTags.disabled = true;
+  elements.saveBatchTags.textContent = "正在添加";
+  let matched = 0;
+  let updated = 0;
+  try {
+    for (const keys of selectedKeyChunks()) {
+      const payload = await api("/api/tags/batch", {
+        method: "POST",
+        body: JSON.stringify({ keys, tags }),
+      });
+      matched += payload.matched;
+      updated += payload.updated;
+    }
+    elements.batchTagDialog.close();
+    clearSelection(false);
+    await loadImages(true);
+    const skippedSuffix = updated < matched ? "（重复标签已跳过）" : "";
+    toast(`已为 ${matched.toLocaleString("zh-CN")} 张图片添加标签${skippedSuffix}`);
+  } catch (error) {
+    toast(error.message, true);
+    if (matched) await loadImages(true);
+  } finally {
+    elements.saveBatchTags.disabled = false;
+    elements.saveBatchTags.textContent = original;
+  }
+}
+
+async function deleteSelectedImages() {
+  const count = state.selectedKeys.size;
+  if (!count) return;
+  const confirmed = await askConfirm({
+    title: `批量删除 ${count.toLocaleString("zh-CN")} 张图片？`,
+    text: "所选图片会移到图库回收站，可以逐张恢复。图片对应的提示词侧车文件也会一并移动。",
+    actionLabel: "批量移到回收站",
+  });
+  if (!confirmed) return;
+
+  const selected = new Set(state.selectedKeys);
+  const original = elements.batchDeleteButton.textContent;
+  elements.batchDeleteButton.disabled = true;
+  elements.batchDeleteButton.textContent = "正在删除";
+  let deleted = 0;
+  let failed = 0;
+  try {
+    for (const keys of selectedKeyChunks()) {
+      const payload = await api("/api/delete/batch", {
+        method: "POST",
+        body: JSON.stringify({ keys }),
+      });
+      deleted += payload.deleted;
+      failed += payload.failed;
+    }
+    if (state.previewItem?.key && selected.has(state.previewItem.key)) {
+      if (elements.preview.open) elements.preview.close();
+      state.previewItem = null;
+    }
+    state.trashCount += deleted;
+    clearSelection(false);
+    await loadImages(true);
+    toast(
+      failed
+        ? `已移动 ${deleted.toLocaleString("zh-CN")} 张，${failed.toLocaleString("zh-CN")} 张失败`
+        : `已将 ${deleted.toLocaleString("zh-CN")} 张图片移到回收站`,
+      failed > 0,
+    );
+  } catch (error) {
+    toast(error.message, true);
+    if (deleted) {
+      clearSelection(false);
+      await loadImages(true);
+    }
+  } finally {
+    elements.batchDeleteButton.disabled = false;
+    elements.batchDeleteButton.textContent = original;
   }
 }
 
@@ -1213,6 +1491,9 @@ async function revealCurrent() {
 function resetFilters() {
   state.query = "";
   state.category = "";
+  state.folderRootId = "";
+  state.folderPath = "";
+  state.folderLabel = "";
   state.promptOnly = false;
   elements.search.value = "";
   elements.promptFilter.setAttribute("aria-pressed", "false");
@@ -1275,8 +1556,19 @@ elements.scanPathForm.addEventListener("submit", savePathSettings);
 elements.pickScanPath.addEventListener("click", pickScanPath);
 elements.clearCategory.addEventListener("click", () => {
   state.category = "";
+  state.folderRootId = "";
+  state.folderPath = "";
+  state.folderLabel = "";
   loadImages(true);
 });
+elements.selectAllVisible.addEventListener("change", () => {
+  selectAllVisible(elements.selectAllVisible.checked);
+});
+elements.clearSelectionButton.addEventListener("click", () => clearSelection());
+elements.batchTagButton.addEventListener("click", openBatchTagDialog);
+elements.batchDeleteButton.addEventListener("click", deleteSelectedImages);
+elements.cancelBatchTag.addEventListener("click", () => elements.batchTagDialog.close());
+elements.batchTagForm.addEventListener("submit", saveBatchTags);
 elements.emptyTrash.addEventListener("click", emptyTrash);
 $("#resetFiltersButton").addEventListener("click", resetFilters);
 $("#retryButton").addEventListener("click", () => loadImages(true));
@@ -1379,6 +1671,10 @@ elements.tagManagerDialog.addEventListener("click", (event) => {
   if (event.target === elements.tagManagerDialog) elements.tagManagerDialog.close();
 });
 elements.tagManagerDialog.addEventListener("close", hideTagRenameForm);
+
+elements.batchTagDialog.addEventListener("click", (event) => {
+  if (event.target === elements.batchTagDialog) elements.batchTagDialog.close();
+});
 
 document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {

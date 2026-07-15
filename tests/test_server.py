@@ -53,6 +53,7 @@ class GalleryTestCase(unittest.TestCase):
                 "totalBytes": 0,
                 "totalSizeLabel": "0 B",
                 "categories": [],
+                "folders": [],
             }
         )
         gallery.ensure_state_dirs()
@@ -98,6 +99,63 @@ class GalleryTestCase(unittest.TestCase):
         self.assertEqual(gallery.CUSTOM_TAGS[key], ["人物", "收藏"])
         self.assertEqual(gallery.delete_custom_tag("收藏"), 1)
         self.assertEqual(gallery.CUSTOM_TAGS[key], ["人物"])
+
+    def test_folder_tree_and_descendant_filter(self) -> None:
+        self.create_image("设计/海报/春季/发布.png")
+        self.create_image("设计/海报/冬季/预告.png")
+        self.create_image("设计/角色/主角.png")
+
+        result = gallery.scan_library()
+        root = result["folders"][0]
+        self.assertEqual(root["name"], "测试图库")
+        self.assertEqual(root["count"], 3)
+        design = next(item for item in root["children"] if item["name"] == "设计")
+        poster = next(item for item in design["children"] if item["name"] == "海报")
+        self.assertEqual(poster["path"], "设计/海报")
+        self.assertEqual(poster["count"], 2)
+
+        filtered = gallery.query_images(
+            {
+                "rootId": [root["rootId"]],
+                "folder": ["设计/海报"],
+                "limit": ["20"],
+            }
+        )
+        self.assertEqual(filtered["total"], 2)
+        self.assertTrue(
+            all(
+                item["folderPath"].startswith("设计/海报/")
+                for item in filtered["items"]
+            )
+        )
+
+    def test_batch_tags_preserve_existing_tags(self) -> None:
+        self.create_image("人物/甲.png")
+        self.create_image("人物/乙.png")
+        gallery.scan_library()
+        keys = [record["key"] for record in gallery.INDEX]
+        gallery.set_custom_tags(keys[0], ["原标签"])
+
+        result = gallery.add_custom_tags_to_records(keys, "收藏，待处理")
+        self.assertEqual(result["matched"], 2)
+        self.assertEqual(result["updated"], 2)
+        self.assertEqual(gallery.CUSTOM_TAGS[keys[0]], ["原标签", "收藏", "待处理"])
+        self.assertEqual(gallery.CUSTOM_TAGS[keys[1]], ["收藏", "待处理"])
+
+    def test_batch_delete_moves_all_images_to_trash(self) -> None:
+        first = self.create_image("批量/甲.png", "第一张")
+        second = self.create_image("批量/乙.png", "第二张")
+        gallery.scan_library()
+        keys = [record["key"] for record in gallery.INDEX]
+
+        result = gallery.move_records_to_trash(keys)
+        self.assertEqual(result["deleted"], 2)
+        self.assertEqual(result["failed"], 0)
+        self.assertFalse(first.exists())
+        self.assertFalse(second.exists())
+        self.assertEqual(len(gallery.TRASH_ITEMS), 2)
+        self.assertEqual(gallery.SCAN_INFO["total"], 0)
+        self.assertEqual(gallery.SCAN_INFO["folders"][0]["count"], 0)
 
     def test_delete_moves_image_and_sidecar_to_recoverable_trash(self) -> None:
         image = self.create_image("插画/雨夜.png", "雨夜中的人物")

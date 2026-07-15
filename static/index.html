@@ -36,10 +36,10 @@
 
         <section class="category-section" aria-labelledby="categoryTitle">
           <div class="section-heading">
-            <h2 id="categoryTitle">分类</h2>
+            <h2 id="categoryTitle">文件夹层级</h2>
             <button id="clearCategory" class="text-button" type="button" hidden>清除</button>
           </div>
-          <div id="categoryList" class="category-list" aria-live="polite"></div>
+          <div id="categoryList" class="category-list folder-tree" aria-label="扫描目录文件夹层级" aria-live="polite"></div>
         </section>
 
         <div class="sidebar-footer">
@@ -89,12 +89,24 @@
         </section>
 
         <div id="activeFilters" class="active-filters" hidden></div>
+        <section id="batchBar" class="batch-bar" aria-label="批量操作" aria-live="polite" hidden>
+          <label class="batch-select-all">
+            <input id="selectAllVisible" type="checkbox" />
+            <span>选择已显示</span>
+          </label>
+          <strong id="selectedCount">已选 0 张</strong>
+          <div class="batch-actions">
+            <button id="batchTagButton" class="secondary-button" type="button">批量添加标签</button>
+            <button id="batchDeleteButton" class="danger-button" type="button">批量移到回收站</button>
+            <button id="clearSelectionButton" class="text-button" type="button">取消选择</button>
+          </div>
+        </section>
         <div id="galleryGrid" class="gallery-grid" aria-live="polite" aria-busy="true"></div>
 
         <section id="emptyState" class="empty-state" hidden>
           <div class="empty-symbol" aria-hidden="true">□</div>
           <h3 id="emptyTitle">没有找到图片</h3>
-          <p id="emptyText">换一个关键词或分类试试。</p>
+          <p id="emptyText">换一个关键词或文件夹试试。</p>
           <button id="resetFiltersButton" class="primary-button" type="button">清除筛选</button>
         </section>
 
@@ -277,6 +289,22 @@
           </div>
         </form>
       </div>
+    </dialog>
+
+    <dialog id="batchTagDialog" class="confirm-dialog batch-tag-dialog">
+      <form id="batchTagForm">
+        <h2>批量添加标签</h2>
+        <p id="batchTagSummary">为已选图片添加标签，原有标签会保留。</p>
+        <label class="field-block" for="batchTagInput">
+          <span>要添加的标签</span>
+          <input id="batchTagInput" type="text" autocomplete="off" maxlength="820" required placeholder="例如：海报，灵感，已完成" />
+        </label>
+        <p class="batch-tag-note">多个标签请使用逗号分隔；每张图片最多保留 20 个标签。</p>
+        <div class="confirm-actions">
+          <button id="cancelBatchTag" class="secondary-button" type="button">取消</button>
+          <button id="saveBatchTags" class="primary-button" type="submit">添加标签</button>
+        </div>
+      </form>
     </dialog>
 
     <dialog id="confirmDialog" class="confirm-dialog">

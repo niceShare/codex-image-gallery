@@ -56,7 +56,7 @@ TRASH_DIR = STATE_DIR / "trash"
 STATE_FILE = STATE_DIR / "state.json"
 TRASH_FILE = STATE_DIR / "trash.json"
 PATHS_FILE = STATE_DIR / "paths.json"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
 SKIP_DIRECTORY_NAMES = {
@@ -70,6 +70,7 @@ SKIP_DIRECTORY_NAMES = {
     "__pycache__",
 }
 MAX_JSON_BYTES = 6 * 1024 * 1024
+MAX_BATCH_ITEMS = 1000
 THUMBNAIL_WORKERS = threading.BoundedSemaphore(3)
 
 INDEX_LOCK = threading.RLock()
@@ -86,6 +87,7 @@ SCAN_INFO: dict[str, Any] = {
     "total": 0,
     "totalBytes": 0,
     "categories": [],
+    "folders": [],
 }
 
 
@@ -346,6 +348,54 @@ def set_custom_tags(record_key: str, value: Any) -> list[str]:
     return tags
 
 
+def normalize_record_keys(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        raise ValueError("图片列表格式不正确")
+    keys: list[str] = []
+    seen: set[str] = set()
+    for item in value:
+        key = str(item or "").strip()
+        if not key or key in seen:
+            continue
+        keys.append(key)
+        seen.add(key)
+        if len(keys) > MAX_BATCH_ITEMS:
+            raise ValueError(f"单次最多处理 {MAX_BATCH_ITEMS} 张图片")
+    if not keys:
+        raise ValueError("请至少选择一张图片")
+    return keys
+
+
+def add_custom_tags_to_records(keys_value: Any, tags_value: Any) -> dict[str, Any]:
+    keys = normalize_record_keys(keys_value)
+    new_tags = normalize_custom_tags(tags_value)
+    if not new_tags:
+        raise ValueError("请至少输入一个有效标签")
+    with INDEX_LOCK:
+        available_keys = set(INDEX_BY_KEY)
+    valid_keys = [key for key in keys if key in available_keys]
+    if not valid_keys:
+        raise FileNotFoundError("选择的图片已不存在")
+
+    changed = 0
+    with STATE_LOCK:
+        for key in valid_keys:
+            current = list(CUSTOM_TAGS.get(key, []))
+            merged = normalize_custom_tags(current + new_tags)
+            if merged == current:
+                continue
+            CUSTOM_TAGS[key] = merged
+            changed += 1
+        if changed:
+            persist_user_state()
+    return {
+        "updated": changed,
+        "matched": len(valid_keys),
+        "missing": len(keys) - len(valid_keys),
+        "tags": new_tags,
+    }
+
+
 def custom_tag_summary() -> list[dict[str, Any]]:
     with INDEX_LOCK:
         available_keys = set(INDEX_BY_KEY)
@@ -520,9 +570,12 @@ def record_from_path(image_path: Path, root_config: dict[str, str]) -> dict[str,
         return None
 
     record_key = f"{root_config['id']}::{relative}"
-    parts = Path(relative).parts
-    category = parts[0] if len(parts) > 1 else "未分类"
-    collection = parts[-2] if len(parts) > 1 else "根目录"
+    relative_path = Path(relative)
+    parent = relative_path.parent
+    folder_segments = [] if parent == Path(".") else list(parent.parts)
+    folder_path = "/".join(folder_segments)
+    category = folder_segments[0] if folder_segments else "未分类"
+    collection = folder_segments[-1] if folder_segments else "根目录"
     metadata, sidecar = read_image_metadata(image_path)
     prompt = extract_prompt(metadata)
     created_at = metadata.get("created_at") or metadata.get("createdAt")
@@ -542,6 +595,9 @@ def record_from_path(image_path: Path, root_config: dict[str, str]) -> dict[str,
         "stem": image_path.stem,
         "category": category,
         "collection": collection,
+        "folderPath": folder_path,
+        "folderName": collection,
+        "folderSegments": folder_segments,
         "metadataCategory": metadata_category if isinstance(metadata_category, str) else "",
         "metadataCollection": metadata_collection if isinstance(metadata_collection, str) else "",
         "extension": image_path.suffix.lower().lstrip("."),
@@ -555,6 +611,91 @@ def record_from_path(image_path: Path, root_config: dict[str, str]) -> dict[str,
         "hasPrompt": bool(prompt),
         "sidecarPath": sidecar.relative_to(root_path).as_posix() if sidecar else "",
     }
+
+
+def build_folder_tree(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    roots: list[dict[str, Any]] = []
+    root_map: dict[str, dict[str, Any]] = {}
+    for root in configured_paths():
+        node = {
+            "id": root["id"],
+            "rootId": root["id"],
+            "name": root["label"],
+            "path": "",
+            "count": 0,
+            "directCount": 0,
+            "children": {},
+        }
+        roots.append(node)
+        root_map[root["id"]] = node
+
+    for record in records:
+        root = root_map.get(record["rootId"])
+        if not root:
+            continue
+        root["count"] += 1
+        node = root
+        cumulative: list[str] = []
+        for segment in record.get("folderSegments", []):
+            cumulative.append(segment)
+            folder_path = "/".join(cumulative)
+            child = node["children"].setdefault(
+                segment,
+                {
+                    "id": f"{record['rootId']}::{folder_path}",
+                    "rootId": record["rootId"],
+                    "name": segment,
+                    "path": folder_path,
+                    "count": 0,
+                    "directCount": 0,
+                    "children": {},
+                },
+            )
+            child["count"] += 1
+            node = child
+        node["directCount"] += 1
+
+    def serialize(node: dict[str, Any]) -> dict[str, Any]:
+        children = sorted(
+            node["children"].values(),
+            key=lambda item: item["name"].casefold(),
+        )
+        return {
+            key: value
+            for key, value in node.items()
+            if key != "children"
+        } | {"children": [serialize(child) for child in children]}
+
+    return [serialize(root) for root in roots]
+
+
+def rebuild_scan_aggregates() -> None:
+    with INDEX_LOCK:
+        records = list(INDEX)
+    category_counts: dict[str, int] = {}
+    total_bytes = 0
+    for record in records:
+        category = record["category"]
+        category_counts[category] = category_counts.get(category, 0) + 1
+        total_bytes += record["bytes"]
+    categories = [
+        {"name": name, "count": count}
+        for name, count in sorted(
+            category_counts.items(),
+            key=lambda item: (-item[1], item[0]),
+        )
+    ]
+    folders = build_folder_tree(records)
+    with INDEX_LOCK:
+        SCAN_INFO.update(
+            {
+                "total": len(records),
+                "totalBytes": total_bytes,
+                "totalSizeLabel": display_size(total_bytes),
+                "categories": categories,
+                "folders": folders,
+            }
+        )
 
 
 def scan_library() -> dict[str, Any]:
@@ -584,31 +725,16 @@ def scan_library() -> dict[str, Any]:
                     records.append(record)
 
     records.sort(key=lambda item: item["mtime"], reverse=True)
-    category_counts: dict[str, int] = {}
-    total_bytes = 0
-    for record in records:
-        category_counts[record["category"]] = category_counts.get(record["category"], 0) + 1
-        total_bytes += record["bytes"]
-    categories = [
-        {"name": name, "count": count}
-        for name, count in sorted(category_counts.items(), key=lambda item: (-item[1], item[0]))
-    ]
     scanned_at = datetime.now().astimezone().isoformat(timespec="seconds")
     with INDEX_LOCK:
         INDEX[:] = records
         INDEX_BY_KEY.clear()
         INDEX_BY_KEY.update({record["key"]: record for record in records})
-        SCAN_INFO.update(
-            {
-                "scannedAt": scanned_at,
-                "total": len(records),
-                "totalBytes": total_bytes,
-                "totalSizeLabel": display_size(total_bytes),
-                "categories": categories,
-            }
-        )
+        SCAN_INFO["scannedAt"] = scanned_at
+    rebuild_scan_aggregates()
     migrate_legacy_favorites(records)
-    return dict(SCAN_INFO)
+    with INDEX_LOCK:
+        return dict(SCAN_INFO)
 
 
 def migrate_legacy_favorites(records: list[dict[str, Any]]) -> None:
@@ -652,6 +778,8 @@ def summarize_record(record: dict[str, Any]) -> dict[str, Any]:
             "stem",
             "category",
             "collection",
+            "folderPath",
+            "folderName",
             "extension",
             "bytes",
             "fileVersion",
@@ -703,6 +831,8 @@ def absolute_for_record(record: dict[str, Any]) -> Path:
 def query_images(params: dict[str, list[str]]) -> dict[str, Any]:
     query = params.get("q", [""])[0].strip().casefold()
     category = params.get("category", [""])[0].strip()
+    root_id = params.get("rootId", [""])[0].strip()
+    folder = params.get("folder", [""])[0].strip().strip("/")
     favorites_only = params.get("favorite", ["0"])[0] == "1"
     prompt_only = params.get("hasPrompt", ["0"])[0] == "1"
     sort_mode = params.get("sort", ["newest"])[0]
@@ -725,6 +855,12 @@ def query_images(params: dict[str, list[str]]) -> dict[str, Any]:
     def matches(record: dict[str, Any]) -> bool:
         if category and record["category"] != category:
             return False
+        if root_id and record["rootId"] != root_id:
+            return False
+        if folder:
+            record_folder = record.get("folderPath", "")
+            if record_folder != folder and not record_folder.startswith(f"{folder}/"):
+                return False
         if favorites_only and record["key"] not in favorites:
             return False
         if prompt_only and not record["hasPrompt"]:
@@ -738,6 +874,7 @@ def query_images(params: dict[str, list[str]]) -> dict[str, Any]:
                     record["rootPath"],
                     record["category"],
                     record["collection"],
+                    record.get("folderPath", ""),
                     record.get("metadataCategory", ""),
                     record.get("metadataCollection", ""),
                     record.get("prompt", ""),
@@ -758,7 +895,7 @@ def query_images(params: dict[str, list[str]]) -> dict[str, Any]:
         filtered.sort(key=lambda item: item["mtime"], reverse=True)
 
     page = filtered[offset : offset + limit]
-    return {
+    response = {
         "items": [summarize_record(record) for record in page],
         "offset": offset,
         "limit": limit,
@@ -772,6 +909,10 @@ def query_images(params: dict[str, list[str]]) -> dict[str, Any]:
         "scannedAt": scan_info.get("scannedAt"),
         "paths": serialize_scan_paths(),
     }
+    # 文件夹树可能很大，只随第一页返回；前端后续分页会复用已加载的层级。
+    if offset == 0:
+        response["folders"] = scan_info.get("folders", [])
+    return response
 
 
 def thumbnail_path(record: dict[str, Any], size: int) -> Path:
@@ -836,7 +977,7 @@ def safe_state_path(relative_path: str) -> Path:
     return candidate
 
 
-def move_to_trash(record_key: str) -> dict[str, Any]:
+def move_to_trash(record_key: str, refresh_info: bool = True) -> dict[str, Any]:
     record = record_for_key(record_key)
     if not record:
         raise FileNotFoundError("图片不存在或已被移动")
@@ -896,14 +1037,31 @@ def move_to_trash(record_key: str) -> dict[str, Any]:
     with INDEX_LOCK:
         INDEX_BY_KEY.pop(record["key"], None)
         INDEX[:] = [item for item in INDEX if item["key"] != record["key"]]
-        SCAN_INFO["total"] = max(0, int(SCAN_INFO.get("total", 0)) - 1)
-        SCAN_INFO["totalBytes"] = max(0, int(SCAN_INFO.get("totalBytes", 0)) - record["bytes"])
-        SCAN_INFO["totalSizeLabel"] = display_size(SCAN_INFO["totalBytes"])
-        for category in SCAN_INFO.get("categories", []):
-            if category["name"] == record["category"]:
-                category["count"] = max(0, category["count"] - 1)
-                break
+    if refresh_info:
+        rebuild_scan_aggregates()
     return entry
+
+
+def move_records_to_trash(keys_value: Any) -> dict[str, Any]:
+    keys = normalize_record_keys(keys_value)
+    deleted: list[dict[str, str]] = []
+    errors: list[dict[str, str]] = []
+    for key in keys:
+        try:
+            entry = move_to_trash(key, refresh_info=False)
+            deleted.append({"key": key, "trashId": entry["id"]})
+        except (FileNotFoundError, OSError) as error:
+            errors.append({"key": key, "error": str(error)})
+    if deleted:
+        rebuild_scan_aggregates()
+    if not deleted and errors:
+        raise FileNotFoundError(errors[0]["error"])
+    return {
+        "deleted": len(deleted),
+        "items": deleted,
+        "failed": len(errors),
+        "errors": errors,
+    }
 
 
 def unique_restore_target(original: Path) -> Path:
@@ -1280,6 +1438,10 @@ class GalleryHandler(BaseHTTPRequestHandler):
                 tags = set_custom_tags(record_key, body.get("tags", []))
                 self.send_json({"ok": True, "tags": tags})
                 return
+            if route == "/api/tags/batch":
+                result = add_custom_tags_to_records(body.get("keys"), body.get("tags"))
+                self.send_json({"ok": True, **result})
+                return
             if route == "/api/tags/rename":
                 changed = rename_custom_tag(body.get("oldTag"), body.get("newTag"))
                 self.send_json({"ok": True, "changed": changed, "items": custom_tag_summary()})
@@ -1295,6 +1457,10 @@ class GalleryHandler(BaseHTTPRequestHandler):
             if route == "/api/delete":
                 entry = move_to_trash(str(body.get("key") or body.get("path", "")))
                 self.send_json({"ok": True, "trashId": entry["id"]})
+                return
+            if route == "/api/delete/batch":
+                result = move_records_to_trash(body.get("keys"))
+                self.send_json({"ok": True, **result})
                 return
             if route == "/api/trash/restore":
                 restored_path = restore_from_trash(str(body.get("id", "")))
