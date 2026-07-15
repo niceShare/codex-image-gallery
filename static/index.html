@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f2f3f4" />
+    <title>Codex 图库</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="图库导航">
+        <div class="brand-row">
+          <div class="brand-mark" aria-hidden="true">C</div>
+          <div>
+            <h1>Codex 图库</h1>
+            <p id="librarySummary">正在读取本地图片</p>
+          </div>
+        </div>
+
+        <nav class="primary-nav" aria-label="主要视图">
+          <button class="nav-button is-active" type="button" data-view="all">
+            <span>全部图片</span>
+            <strong id="allCount">0</strong>
+          </button>
+          <button class="nav-button" type="button" data-view="favorites">
+            <span>我的收藏</span>
+            <strong id="favoriteCount">0</strong>
+          </button>
+          <button class="nav-button" type="button" data-view="trash">
+            <span>回收站</span>
+            <strong id="trashCount">0</strong>
+          </button>
+        </nav>
+
+        <section class="category-section" aria-labelledby="categoryTitle">
+          <div class="section-heading">
+            <h2 id="categoryTitle">分类</h2>
+            <button id="clearCategory" class="text-button" type="button" hidden>清除</button>
+          </div>
+          <div id="categoryList" class="category-list" aria-live="polite"></div>
+        </section>
+
+        <div class="sidebar-footer">
+          <button id="tagManagerButton" class="secondary-button full-width" type="button">标签管理</button>
+          <button id="pathSettingsButton" class="secondary-button full-width" type="button">扫描目录设置</button>
+          <button id="rescanButton" class="secondary-button full-width" type="button">重新扫描目录</button>
+          <p id="rootPath" class="root-path" title="本地图库目录"></p>
+        </div>
+      </aside>
+
+      <main class="main-content">
+        <header class="toolbar">
+          <div class="search-wrap">
+            <label class="sr-only" for="searchInput">搜索文件名、分类、标签、路径或提示词</label>
+            <input id="searchInput" type="search" autocomplete="off" aria-keyshortcuts="Meta+K Control+K" placeholder="搜索文件名、分类、标签、路径或提示词" />
+            <kbd>⌘ K</kbd>
+          </div>
+          <div class="toolbar-actions">
+            <button id="promptFilter" class="chip-button" type="button" aria-pressed="false">有提示词</button>
+            <label class="select-wrap">
+              <span class="sr-only">排序</span>
+              <select id="sortSelect">
+                <option value="newest">最近添加</option>
+                <option value="oldest">最早添加</option>
+                <option value="name">按名称</option>
+                <option value="largest">按大小</option>
+              </select>
+            </label>
+            <label class="select-wrap">
+              <span class="sr-only">缩略图大小</span>
+              <select id="densitySelect">
+                <option value="compact">紧凑</option>
+                <option value="standard" selected>标准</option>
+                <option value="large">大图</option>
+              </select>
+            </label>
+            <button id="themeButton" class="icon-text-button" type="button" title="切换主题">跟随系统</button>
+          </div>
+        </header>
+
+        <section class="content-header">
+          <div>
+            <h2 id="viewTitle">全部图片</h2>
+            <p id="resultSummary">正在建立索引</p>
+          </div>
+          <button id="emptyTrashButton" class="danger-outline-button" type="button" hidden>清空回收站</button>
+        </section>
+
+        <div id="activeFilters" class="active-filters" hidden></div>
+        <div id="galleryGrid" class="gallery-grid" aria-live="polite" aria-busy="true"></div>
+
+        <section id="emptyState" class="empty-state" hidden>
+          <div class="empty-symbol" aria-hidden="true">□</div>
+          <h3 id="emptyTitle">没有找到图片</h3>
+          <p id="emptyText">换一个关键词或分类试试。</p>
+          <button id="resetFiltersButton" class="primary-button" type="button">清除筛选</button>
+        </section>
+
+        <section id="errorState" class="empty-state error-state" hidden>
+          <div class="empty-symbol" aria-hidden="true">!</div>
+          <h3>图库读取失败</h3>
+          <p id="errorText">请确认本地服务仍在运行。</p>
+          <button id="retryButton" class="primary-button" type="button">重试</button>
+        </section>
+
+        <div id="loadMoreSentinel" class="load-sentinel" aria-hidden="true"></div>
+      </main>
+    </div>
+
+    <dialog id="previewDialog" class="preview-dialog">
+      <div class="preview-layout">
+        <section id="previewStage" class="preview-stage" aria-label="图片放大预览">
+          <div class="preview-topbar">
+            <button id="closePreview" class="round-button" type="button" aria-label="关闭预览">×</button>
+            <div class="zoom-controls" aria-label="缩放控制">
+              <button id="zoomOut" type="button" aria-label="缩小">−</button>
+              <span id="zoomLabel">适应</span>
+              <button id="zoomIn" type="button" aria-label="放大">+</button>
+              <button id="zoomReset" type="button">适应</button>
+            </div>
+          </div>
+          <button id="previousImage" class="preview-arrow previous" type="button" aria-label="上一张">‹</button>
+          <div class="image-pan-area">
+            <img id="previewImage" alt="" draggable="false" />
+          </div>
+          <button id="nextImage" class="preview-arrow next" type="button" aria-label="下一张">›</button>
+          <div id="previewLoading" class="preview-loading">正在读取原图</div>
+        </section>
+
+        <aside class="detail-panel">
+          <div class="detail-heading">
+            <div>
+              <p id="detailCategory" class="detail-category"></p>
+              <h2 id="detailName">图片详情</h2>
+            </div>
+            <button id="detailFavorite" class="favorite-large" type="button" aria-label="收藏图片">♡</button>
+          </div>
+
+          <dl class="metadata-list">
+            <div>
+              <dt>尺寸</dt>
+              <dd id="detailDimensions">读取中</dd>
+            </div>
+            <div>
+              <dt>文件大小</dt>
+              <dd id="detailSize"></dd>
+            </div>
+            <div>
+              <dt>修改时间</dt>
+              <dd id="detailDate"></dd>
+            </div>
+          </dl>
+
+          <section class="tag-panel">
+            <div class="tag-heading">
+              <h3>自定义标签</h3>
+              <button id="editTagsButton" class="text-button" type="button">添加标签</button>
+            </div>
+            <div id="detailTags" class="detail-tags" aria-live="polite"></div>
+            <form id="tagForm" class="tag-form" hidden>
+              <label class="tag-field" for="tagInput">
+                <span>标签内容</span>
+                <input id="tagInput" type="text" autocomplete="off" maxlength="820" />
+              </label>
+              <p>多个标签请使用逗号分隔，最多保存 20 个。</p>
+              <div class="tag-form-actions">
+                <button id="cancelTagEdit" class="text-button" type="button">取消</button>
+                <button id="saveTagsButton" class="secondary-button" type="submit">保存标签</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="prompt-panel">
+            <div class="prompt-heading">
+              <h3>生成提示词</h3>
+              <button id="copyPrompt" class="text-button" type="button">复制</button>
+            </div>
+            <pre id="detailPrompt"></pre>
+          </section>
+
+          <section class="path-panel">
+            <h3>本地路径</h3>
+            <p id="detailPath"></p>
+          </section>
+
+          <div class="detail-actions">
+            <button id="revealButton" class="secondary-button" type="button">在 Finder 中显示</button>
+            <button id="deleteButton" class="danger-button" type="button">移到回收站</button>
+          </div>
+        </aside>
+      </div>
+    </dialog>
+
+    <dialog id="pathSettingsDialog" class="settings-dialog">
+      <div class="settings-shell">
+        <header class="settings-header">
+          <div>
+            <h2>扫描目录设置</h2>
+            <p>图库会合并扫描所有目录，并自动忽略重复图片。</p>
+          </div>
+          <button id="closePathSettings" class="settings-close" type="button" aria-label="关闭扫描目录设置">×</button>
+        </header>
+
+        <div id="scanPathList" class="scan-path-list" aria-live="polite"></div>
+
+        <button id="addScanPathButton" class="secondary-button add-path-button" type="button">新增扫描目录</button>
+
+        <form id="scanPathForm" class="scan-path-form" hidden>
+          <div class="form-heading">
+            <h3 id="scanPathFormTitle">新增扫描目录</h3>
+            <button id="cancelPathEdit" class="text-button" type="button">取消</button>
+          </div>
+          <input id="scanPathId" type="hidden" />
+          <label class="field-block" for="scanPathLabel">
+            <span>显示名称</span>
+            <input id="scanPathLabel" type="text" autocomplete="off" placeholder="例如：Codex 图片" />
+          </label>
+          <label class="field-block" for="scanPathValue">
+            <span>文件夹路径</span>
+            <div class="path-input-row">
+              <input id="scanPathValue" type="text" autocomplete="off" required placeholder="~/Pictures" />
+              <button id="pickScanPath" class="secondary-button" type="button">选择文件夹</button>
+            </div>
+          </label>
+          <label class="default-check">
+            <input id="makeDefaultPath" type="checkbox" />
+            <span>设为默认扫描路径</span>
+          </label>
+          <div class="path-form-actions">
+            <button id="saveScanPath" class="primary-button" type="submit">添加并扫描</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog id="tagManagerDialog" class="settings-dialog tag-manager-dialog">
+      <div class="settings-shell">
+        <header class="settings-header">
+          <div>
+            <h2>标签管理</h2>
+            <p id="tagManagerSummary">集中查看、重命名或删除图库标签。</p>
+          </div>
+          <button id="closeTagManager" class="settings-close" type="button" aria-label="关闭标签管理">×</button>
+        </header>
+
+        <div class="tag-manager-toolbar">
+          <label class="tag-manager-search" for="tagManagerSearch">
+            <span class="sr-only">搜索标签</span>
+            <input id="tagManagerSearch" type="search" autocomplete="off" placeholder="搜索标签" />
+          </label>
+          <span id="tagManagerCount" class="tag-manager-count"></span>
+        </div>
+
+        <div id="tagManagerList" class="tag-manager-list" aria-live="polite"></div>
+        <div id="tagManagerEmpty" class="tag-manager-empty" hidden>
+          <strong>还没有标签</strong>
+          <p>打开任意图片，在详情中添加第一个标签。</p>
+        </div>
+
+        <form id="tagRenameForm" class="tag-rename-form" hidden>
+          <div class="form-heading">
+            <div>
+              <h3>重命名标签</h3>
+              <p id="tagRenameHint"></p>
+            </div>
+            <button id="cancelTagRename" class="text-button" type="button">取消</button>
+          </div>
+          <input id="tagRenameOriginal" type="hidden" />
+          <label class="field-block" for="tagRenameValue">
+            <span>新标签名称</span>
+            <input id="tagRenameValue" type="text" autocomplete="off" maxlength="40" required />
+          </label>
+          <div class="path-form-actions">
+            <button id="saveTagRename" class="primary-button" type="submit">保存名称</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+
+    <dialog id="confirmDialog" class="confirm-dialog">
+      <form method="dialog">
+        <h2 id="confirmTitle">确认操作</h2>
+        <p id="confirmText"></p>
+        <div class="confirm-actions">
+          <button value="cancel" class="secondary-button">取消</button>
+          <button id="confirmAction" value="confirm" class="danger-button">确认</button>
+        </div>
+      </form>
+    </dialog>
+
+    <div id="toastRegion" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <script src="/app.js" defer></script>
+  </body>
+</html>

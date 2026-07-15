@@ -1,0 +1,1428 @@
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+const elements = {
+  gallery: $("#galleryGrid"),
+  empty: $("#emptyState"),
+  error: $("#errorState"),
+  errorText: $("#errorText"),
+  emptyTitle: $("#emptyTitle"),
+  emptyText: $("#emptyText"),
+  viewTitle: $("#viewTitle"),
+  resultSummary: $("#resultSummary"),
+  librarySummary: $("#librarySummary"),
+  allCount: $("#allCount"),
+  favoriteCount: $("#favoriteCount"),
+  trashCount: $("#trashCount"),
+  categoryList: $("#categoryList"),
+  clearCategory: $("#clearCategory"),
+  search: $("#searchInput"),
+  searchShortcut: $(".search-wrap kbd"),
+  promptFilter: $("#promptFilter"),
+  sort: $("#sortSelect"),
+  density: $("#densitySelect"),
+  theme: $("#themeButton"),
+  rescan: $("#rescanButton"),
+  rootPath: $("#rootPath"),
+  pathSettingsButton: $("#pathSettingsButton"),
+  pathSettingsDialog: $("#pathSettingsDialog"),
+  closePathSettings: $("#closePathSettings"),
+  scanPathList: $("#scanPathList"),
+  addScanPathButton: $("#addScanPathButton"),
+  scanPathForm: $("#scanPathForm"),
+  scanPathFormTitle: $("#scanPathFormTitle"),
+  scanPathId: $("#scanPathId"),
+  scanPathLabel: $("#scanPathLabel"),
+  scanPathValue: $("#scanPathValue"),
+  makeDefaultPath: $("#makeDefaultPath"),
+  pickScanPath: $("#pickScanPath"),
+  cancelPathEdit: $("#cancelPathEdit"),
+  saveScanPath: $("#saveScanPath"),
+  tagManagerButton: $("#tagManagerButton"),
+  tagManagerDialog: $("#tagManagerDialog"),
+  closeTagManager: $("#closeTagManager"),
+  tagManagerSummary: $("#tagManagerSummary"),
+  tagManagerSearch: $("#tagManagerSearch"),
+  tagManagerCount: $("#tagManagerCount"),
+  tagManagerList: $("#tagManagerList"),
+  tagManagerEmpty: $("#tagManagerEmpty"),
+  tagRenameForm: $("#tagRenameForm"),
+  tagRenameOriginal: $("#tagRenameOriginal"),
+  tagRenameValue: $("#tagRenameValue"),
+  tagRenameHint: $("#tagRenameHint"),
+  cancelTagRename: $("#cancelTagRename"),
+  saveTagRename: $("#saveTagRename"),
+  emptyTrash: $("#emptyTrashButton"),
+  activeFilters: $("#activeFilters"),
+  sentinel: $("#loadMoreSentinel"),
+  preview: $("#previewDialog"),
+  previewStage: $("#previewStage"),
+  previewImage: $("#previewImage"),
+  previewLoading: $("#previewLoading"),
+  previous: $("#previousImage"),
+  next: $("#nextImage"),
+  detailCategory: $("#detailCategory"),
+  detailName: $("#detailName"),
+  detailFavorite: $("#detailFavorite"),
+  detailDimensions: $("#detailDimensions"),
+  detailSize: $("#detailSize"),
+  detailDate: $("#detailDate"),
+  detailTags: $("#detailTags"),
+  editTags: $("#editTagsButton"),
+  tagForm: $("#tagForm"),
+  tagInput: $("#tagInput"),
+  cancelTagEdit: $("#cancelTagEdit"),
+  saveTags: $("#saveTagsButton"),
+  detailPrompt: $("#detailPrompt"),
+  detailPath: $("#detailPath"),
+  copyPrompt: $("#copyPrompt"),
+  reveal: $("#revealButton"),
+  delete: $("#deleteButton"),
+  zoomLabel: $("#zoomLabel"),
+  confirm: $("#confirmDialog"),
+  confirmTitle: $("#confirmTitle"),
+  confirmText: $("#confirmText"),
+  confirmAction: $("#confirmAction"),
+  toastRegion: $("#toastRegion"),
+};
+
+const state = {
+  view: "all",
+  items: [],
+  categories: [],
+  total: 0,
+  libraryTotal: 0,
+  favoriteCount: 0,
+  trashCount: 0,
+  totalSizeLabel: "0 B",
+  paths: [],
+  offset: 0,
+  limit: 60,
+  query: "",
+  category: "",
+  promptOnly: false,
+  sort: "newest",
+  loading: false,
+  exhausted: false,
+  requestId: 0,
+  previewItem: null,
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+  dragging: false,
+  dragStartX: 0,
+  dragStartY: 0,
+  panStartX: 0,
+  panStartY: 0,
+  managedTags: [],
+};
+
+function urlFor(endpoint, values) {
+  return `${endpoint}?${new URLSearchParams(values).toString()}`;
+}
+
+function thumbUrl(item) {
+  return urlFor("/api/thumb", { key: item.key, size: "560", v: item.fileVersion || item.modifiedAt || "" });
+}
+
+function mediaUrl(item) {
+  return urlFor("/api/media", { key: item.key, v: item.fileVersion || item.modifiedAt || "" });
+}
+
+function trashThumbUrl(item) {
+  return urlFor("/api/trash/thumb", { id: item.id, v: item.deletedAt || "" });
+}
+
+async function api(endpoint, options = {}) {
+  const response = await fetch(endpoint, {
+    ...options,
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      ...(options.headers || {}),
+    },
+  });
+  let value;
+  try {
+    value = await response.json();
+  } catch {
+    value = null;
+  }
+  if (!response.ok) {
+    throw new Error(value?.error || `请求失败 (${response.status})`);
+  }
+  return value;
+}
+
+function formatDate(value, withTime = false) {
+  if (!value) return "未知";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}),
+  }).format(date);
+}
+
+function toast(message, isError = false) {
+  const node = document.createElement("div");
+  node.className = `toast${isError ? " is-error" : ""}`;
+  node.textContent = message;
+  elements.toastRegion.append(node);
+  window.setTimeout(() => node.remove(), 3200);
+}
+
+function showSkeletons(count = 14) {
+  elements.gallery.replaceChildren();
+  for (let index = 0; index < count; index += 1) {
+    const card = document.createElement("div");
+    card.className = "skeleton-card";
+    card.innerHTML = `
+      <div class="skeleton-media"></div>
+      <div class="skeleton-body">
+        <div class="skeleton-line"></div>
+        <div class="skeleton-line short"></div>
+      </div>`;
+    elements.gallery.append(card);
+  }
+}
+
+function setLoading(isLoading, reset = false) {
+  state.loading = isLoading;
+  elements.gallery.setAttribute("aria-busy", String(isLoading));
+  if (isLoading && reset) showSkeletons();
+}
+
+function updateGlobalStats(payload) {
+  state.libraryTotal = payload.libraryTotal ?? state.libraryTotal;
+  state.favoriteCount = payload.favoriteCount ?? state.favoriteCount;
+  state.trashCount = payload.trashCount ?? state.trashCount;
+  state.totalSizeLabel = payload.totalSizeLabel ?? state.totalSizeLabel;
+  state.categories = payload.categories ?? state.categories;
+  state.paths = payload.paths ?? state.paths;
+  elements.allCount.textContent = state.libraryTotal.toLocaleString("zh-CN");
+  elements.favoriteCount.textContent = state.favoriteCount.toLocaleString("zh-CN");
+  elements.trashCount.textContent = state.trashCount.toLocaleString("zh-CN");
+  const pathCount = state.paths.length || 1;
+  elements.librarySummary.textContent = `${state.libraryTotal.toLocaleString("zh-CN")} 张，${state.totalSizeLabel}，${pathCount} 个目录`;
+  updateDefaultPathDisplay();
+  renderCategories();
+}
+
+function updateDefaultPathDisplay() {
+  const defaultPath = state.paths.find((item) => item.isDefault) || state.paths[0];
+  if (!defaultPath) return;
+  elements.rootPath.textContent = `默认：${defaultPath.path}`;
+  elements.rootPath.title = defaultPath.path;
+}
+
+function renderCategories() {
+  elements.categoryList.replaceChildren();
+  for (const category of state.categories) {
+    if (!category.count) continue;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `category-button${state.category === category.name ? " is-active" : ""}`;
+    button.title = category.name;
+    const label = document.createElement("span");
+    label.textContent = category.name;
+    const count = document.createElement("strong");
+    count.textContent = category.count.toLocaleString("zh-CN");
+    button.append(label, count);
+    button.addEventListener("click", () => {
+      state.category = state.category === category.name ? "" : category.name;
+      if (state.view === "trash") switchView("all");
+      else loadImages(true);
+    });
+    elements.categoryList.append(button);
+  }
+  elements.clearCategory.hidden = !state.category;
+}
+
+function renderScanPaths() {
+  elements.scanPathList.replaceChildren();
+  for (const item of state.paths) {
+    const row = document.createElement("article");
+    row.className = "scan-path-item";
+
+    const main = document.createElement("div");
+    main.className = "scan-path-main";
+    const titleRow = document.createElement("div");
+    titleRow.className = "scan-path-title-row";
+    const title = document.createElement("h3");
+    title.textContent = item.label;
+    title.title = item.label;
+    titleRow.append(title);
+    if (item.isDefault) {
+      const badge = document.createElement("span");
+      badge.className = "default-badge";
+      badge.textContent = "默认路径";
+      titleRow.append(badge);
+    }
+    if (!item.exists) {
+      const badge = document.createElement("span");
+      badge.className = "missing-badge";
+      badge.textContent = "目录不可用";
+      titleRow.append(badge);
+    }
+    const value = document.createElement("p");
+    value.className = "scan-path-value";
+    value.textContent = item.path;
+    value.title = item.path;
+    const stats = document.createElement("p");
+    stats.className = "scan-path-stats";
+    stats.textContent = `${item.imageCount.toLocaleString("zh-CN")} 张图片，${item.sizeLabel}`;
+    main.append(titleRow, value, stats);
+
+    const actions = document.createElement("div");
+    actions.className = "scan-path-actions";
+    if (!item.isDefault) {
+      const makeDefault = document.createElement("button");
+      makeDefault.type = "button";
+      makeDefault.textContent = "设为默认";
+      makeDefault.addEventListener("click", () => setDefaultPath(item));
+      actions.append(makeDefault);
+    }
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.textContent = "修改";
+    edit.addEventListener("click", () => showPathEditor(item));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "delete-path-button";
+    remove.textContent = "删除";
+    remove.disabled = state.paths.length <= 1;
+    remove.title = remove.disabled ? "至少需要保留一个扫描目录" : "删除这个扫描目录";
+    remove.addEventListener("click", () => removeScanPath(item));
+    actions.append(edit, remove);
+    row.append(main, actions);
+    elements.scanPathList.append(row);
+  }
+}
+
+function showPathEditor(item = null) {
+  elements.scanPathForm.hidden = false;
+  elements.addScanPathButton.hidden = true;
+  elements.scanPathId.value = item?.id || "";
+  elements.scanPathLabel.value = item?.label || "";
+  elements.scanPathValue.value = item?.path || "";
+  elements.makeDefaultPath.checked = Boolean(item?.isDefault);
+  elements.scanPathFormTitle.textContent = item ? "修改扫描目录" : "新增扫描目录";
+  elements.saveScanPath.textContent = item ? "保存并重新扫描" : "添加并扫描";
+  window.setTimeout(() => (item ? elements.scanPathLabel : elements.scanPathValue).focus(), 0);
+}
+
+function hidePathEditor() {
+  elements.scanPathForm.hidden = true;
+  elements.addScanPathButton.hidden = false;
+  elements.scanPathForm.reset();
+  elements.scanPathId.value = "";
+}
+
+async function openPathSettings() {
+  try {
+    const payload = await api("/api/paths");
+    state.paths = payload.paths;
+    renderScanPaths();
+    hidePathEditor();
+    elements.pathSettingsDialog.showModal();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function savePathSettings(event) {
+  event.preventDefault();
+  const itemId = elements.scanPathId.value;
+  const endpoint = itemId ? "/api/paths/update" : "/api/paths/add";
+  const originalLabel = elements.saveScanPath.textContent;
+  elements.saveScanPath.disabled = true;
+  elements.saveScanPath.textContent = "正在扫描";
+  try {
+    const payload = await api(endpoint, {
+      method: "POST",
+      body: JSON.stringify({
+        id: itemId,
+        label: elements.scanPathLabel.value.trim(),
+        path: elements.scanPathValue.value.trim(),
+        makeDefault: elements.makeDefaultPath.checked,
+      }),
+    });
+    state.paths = payload.paths;
+    renderScanPaths();
+    hidePathEditor();
+    updateDefaultPathDisplay();
+    toast(itemId ? "扫描目录已更新" : "扫描目录已添加");
+    await loadImages(true);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    elements.saveScanPath.disabled = false;
+    elements.saveScanPath.textContent = originalLabel;
+  }
+}
+
+async function setDefaultPath(item) {
+  try {
+    const payload = await api("/api/paths/default", {
+      method: "POST",
+      body: JSON.stringify({ id: item.id }),
+    });
+    state.paths = payload.paths;
+    renderScanPaths();
+    updateDefaultPathDisplay();
+    toast(`“${item.label}”已设为默认扫描路径`);
+    await loadImages(true);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function removeScanPath(item) {
+  const confirmed = await askConfirm({
+    title: "删除扫描目录？",
+    text: `只会移除“${item.label}”的扫描配置，不会删除目录中的任何图片。`,
+    actionLabel: "删除配置",
+  });
+  if (!confirmed) return;
+  try {
+    const payload = await api("/api/paths/delete", {
+      method: "POST",
+      body: JSON.stringify({ id: item.id }),
+    });
+    state.paths = payload.paths;
+    renderScanPaths();
+    updateDefaultPathDisplay();
+    toast("扫描目录配置已删除");
+    await loadImages(true);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function pickScanPath() {
+  const original = elements.pickScanPath.textContent;
+  elements.pickScanPath.disabled = true;
+  elements.pickScanPath.textContent = "等待选择";
+  try {
+    const payload = await api("/api/paths/pick", { method: "POST", body: "{}" });
+    if (!payload.cancelled && payload.path) elements.scanPathValue.value = payload.path;
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    elements.pickScanPath.disabled = false;
+    elements.pickScanPath.textContent = original;
+  }
+}
+
+function renderActiveFilters() {
+  const filters = [];
+  if (state.category) filters.push({ key: "category", label: `分类：${state.category}` });
+  if (state.query) filters.push({ key: "query", label: `搜索：${state.query}` });
+  if (state.promptOnly) filters.push({ key: "prompt", label: "有提示词" });
+  elements.activeFilters.replaceChildren();
+  for (const filter of filters) {
+    const token = document.createElement("span");
+    token.className = "filter-token";
+    const label = document.createElement("span");
+    label.textContent = filter.label;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "×";
+    close.setAttribute("aria-label", `移除${filter.label}`);
+    close.addEventListener("click", () => {
+      if (filter.key === "category") state.category = "";
+      if (filter.key === "query") {
+        state.query = "";
+        elements.search.value = "";
+      }
+      if (filter.key === "prompt") {
+        state.promptOnly = false;
+        elements.promptFilter.setAttribute("aria-pressed", "false");
+      }
+      loadImages(true);
+    });
+    token.append(label, close);
+    elements.activeFilters.append(token);
+  }
+  elements.activeFilters.hidden = filters.length === 0 || state.view === "trash";
+}
+
+function updateViewHeading() {
+  const titles = {
+    all: state.category || "全部图片",
+    favorites: "我的收藏",
+    trash: "回收站",
+  };
+  elements.viewTitle.textContent = titles[state.view];
+  elements.emptyTrash.hidden = state.view !== "trash" || state.items.length === 0;
+  elements.promptFilter.disabled = state.view === "trash";
+  elements.sort.disabled = state.view === "trash";
+  $$(".nav-button").forEach((button) => {
+    button.classList.toggle("is-active", button.dataset.view === state.view);
+  });
+}
+
+function updateResultSummary() {
+  if (state.view === "trash") {
+    elements.resultSummary.textContent = state.total
+      ? `${state.total.toLocaleString("zh-CN")} 张图片，可恢复或永久删除`
+      : "删除的图片会先保存在这里";
+    return;
+  }
+  const visible = state.items.length;
+  elements.resultSummary.textContent = state.total
+    ? `找到 ${state.total.toLocaleString("zh-CN")} 张，已显示 ${visible.toLocaleString("zh-CN")} 张`
+    : "没有符合条件的图片";
+}
+
+function showEmptyIfNeeded() {
+  const isEmpty = !state.loading && state.items.length === 0;
+  elements.empty.hidden = !isEmpty;
+  elements.gallery.hidden = isEmpty;
+  if (!isEmpty) return;
+  if (state.view === "favorites") {
+    elements.emptyTitle.textContent = "还没有收藏图片";
+    elements.emptyText.textContent = "点一下图片右上角的爱心，就能在这里快速找到。";
+  } else if (state.view === "trash") {
+    elements.emptyTitle.textContent = "回收站是空的";
+    elements.emptyText.textContent = "从图库删除的图片会先移动到这里，不会立即永久删除。";
+  } else {
+    elements.emptyTitle.textContent = "没有找到图片";
+    elements.emptyText.textContent = "换一个关键词或分类试试。";
+  }
+  $("#resetFiltersButton").hidden = state.view === "trash";
+}
+
+function cardBase(item) {
+  const card = document.createElement("article");
+  card.className = "image-card";
+  card.dataset.id = item.id;
+  card.tabIndex = 0;
+  card.setAttribute("role", "button");
+  card.setAttribute("aria-label", `查看 ${item.name}`);
+
+  const media = document.createElement("div");
+  media.className = "card-media";
+  const image = document.createElement("img");
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.alt = item.stem || item.name;
+  image.src = thumbUrl(item);
+  image.addEventListener("load", () => image.classList.add("is-loaded"), { once: true });
+  image.addEventListener("error", () => {
+    if (image.dataset.fallback) return;
+    image.dataset.fallback = "1";
+    image.src = mediaUrl(item);
+  });
+  media.append(image);
+  card.append(media);
+  return { card, media };
+}
+
+function renderCardTags(container, tags = []) {
+  container.replaceChildren();
+  const visibleTags = tags.slice(0, 2);
+  for (const tag of visibleTags) {
+    const chip = document.createElement("span");
+    chip.textContent = tag;
+    chip.title = tag;
+    container.append(chip);
+  }
+  if (tags.length > visibleTags.length) {
+    const more = document.createElement("span");
+    more.textContent = `+${tags.length - visibleTags.length}`;
+    more.title = `还有 ${tags.length - visibleTags.length} 个标签`;
+    container.append(more);
+  }
+  container.hidden = tags.length === 0;
+}
+
+function createImageCard(item) {
+  const { card, media } = cardBase(item);
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "card-delete";
+  remove.textContent = "删除";
+  remove.setAttribute("aria-label", `删除 ${item.name}`);
+  remove.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    await deleteImage(item);
+  });
+  const favorite = document.createElement("button");
+  favorite.type = "button";
+  favorite.className = `card-favorite${item.favorite ? " is-favorite" : ""}`;
+  favorite.textContent = item.favorite ? "♥" : "♡";
+  favorite.setAttribute("aria-label", item.favorite ? "取消收藏" : "收藏图片");
+  favorite.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    await toggleFavorite(item);
+  });
+  media.append(remove, favorite);
+
+  const body = document.createElement("div");
+  body.className = "card-body";
+  const name = document.createElement("h3");
+  name.className = "card-name";
+  name.textContent = item.stem;
+  name.title = item.name;
+  const meta = document.createElement("div");
+  meta.className = "card-meta";
+  const category = document.createElement("span");
+  category.textContent = item.category;
+  const right = document.createElement("span");
+  if (item.hasPrompt) {
+    right.className = "prompt-indicator";
+    right.textContent = "有提示词";
+  } else {
+    right.textContent = formatDate(item.modifiedAt);
+  }
+  meta.append(category, right);
+  const tags = document.createElement("div");
+  tags.className = "card-tags";
+  renderCardTags(tags, item.tags || []);
+  body.append(name, tags, meta);
+  card.append(body);
+
+  card.addEventListener("click", () => openPreview(item));
+  card.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openPreview(item);
+    }
+  });
+  return card;
+}
+
+function createTrashCard(item) {
+  const card = document.createElement("article");
+  card.className = "image-card trash-card";
+  card.dataset.id = item.id;
+  const media = document.createElement("div");
+  media.className = "card-media";
+  const image = document.createElement("img");
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.alt = item.name;
+  image.src = trashThumbUrl(item);
+  image.addEventListener("load", () => image.classList.add("is-loaded"), { once: true });
+  media.append(image);
+
+  const body = document.createElement("div");
+  body.className = "card-body";
+  const name = document.createElement("h3");
+  name.className = "card-name";
+  name.textContent = item.name.replace(/\.[^.]+$/, "");
+  name.title = item.name;
+  const meta = document.createElement("div");
+  meta.className = "card-meta";
+  const category = document.createElement("span");
+  category.textContent = item.category;
+  const date = document.createElement("span");
+  date.textContent = formatDate(item.deletedAt);
+  meta.append(category, date);
+
+  const actions = document.createElement("div");
+  actions.className = "trash-actions";
+  const restore = document.createElement("button");
+  restore.type = "button";
+  restore.className = "restore-button";
+  restore.textContent = "恢复";
+  restore.addEventListener("click", () => restoreTrashItem(item));
+  const purge = document.createElement("button");
+  purge.type = "button";
+  purge.className = "purge-button";
+  purge.textContent = "永久删除";
+  purge.addEventListener("click", () => purgeTrashItem(item));
+  actions.append(restore, purge);
+  body.append(name, meta, actions);
+  card.append(media, body);
+  return card;
+}
+
+function renderPage(items, reset) {
+  if (reset) elements.gallery.replaceChildren();
+  const fragment = document.createDocumentFragment();
+  for (const item of items) {
+    fragment.append(state.view === "trash" ? createTrashCard(item) : createImageCard(item));
+  }
+  elements.gallery.append(fragment);
+  elements.gallery.hidden = false;
+}
+
+async function loadImages(reset = false) {
+  if (state.view === "trash") {
+    await loadTrash(reset);
+    return;
+  }
+  if ((state.loading && !reset) || (!reset && state.exhausted)) return;
+  const requestId = ++state.requestId;
+  if (reset) {
+    state.offset = 0;
+    state.exhausted = false;
+    state.items = [];
+    elements.empty.hidden = true;
+    elements.error.hidden = true;
+  }
+  setLoading(true, reset);
+  renderActiveFilters();
+  updateViewHeading();
+  const params = new URLSearchParams({
+    offset: String(reset ? 0 : state.offset),
+    limit: String(state.limit),
+    q: state.query,
+    category: state.category,
+    favorite: state.view === "favorites" ? "1" : "0",
+    hasPrompt: state.promptOnly ? "1" : "0",
+    sort: state.sort,
+  });
+  try {
+    const payload = await api(`/api/images?${params.toString()}`);
+    if (requestId !== state.requestId) return;
+    state.total = payload.total;
+    state.offset = (reset ? 0 : state.offset) + payload.items.length;
+    state.exhausted = state.offset >= payload.total || payload.items.length === 0;
+    state.items = reset ? payload.items : [...state.items, ...payload.items];
+    updateGlobalStats(payload);
+    renderPage(payload.items, reset);
+    updateResultSummary();
+  } catch (error) {
+    if (requestId !== state.requestId) return;
+    elements.gallery.replaceChildren();
+    elements.gallery.hidden = true;
+    elements.error.hidden = false;
+    elements.errorText.textContent = error.message;
+  } finally {
+    if (requestId === state.requestId) {
+      setLoading(false);
+      showEmptyIfNeeded();
+      updateViewHeading();
+    }
+  }
+}
+
+async function loadTrash(reset = true) {
+  if (state.loading && !reset) return;
+  const requestId = ++state.requestId;
+  setLoading(true, reset);
+  elements.empty.hidden = true;
+  elements.error.hidden = true;
+  try {
+    const payload = await api("/api/trash");
+    if (requestId !== state.requestId || state.view !== "trash") return;
+    state.items = payload.items;
+    state.total = payload.items.length;
+    state.trashCount = payload.items.length;
+    elements.trashCount.textContent = state.trashCount.toLocaleString("zh-CN");
+    renderPage(payload.items, true);
+    updateResultSummary();
+  } catch (error) {
+    if (requestId !== state.requestId) return;
+    elements.gallery.replaceChildren();
+    elements.gallery.hidden = true;
+    elements.error.hidden = false;
+    elements.errorText.textContent = error.message;
+  } finally {
+    if (requestId === state.requestId) {
+      setLoading(false);
+      showEmptyIfNeeded();
+      updateViewHeading();
+    }
+  }
+}
+
+function switchView(view) {
+  if (!view || state.view === view) return;
+  state.view = view;
+  if (view === "trash") {
+    state.category = "";
+    state.promptOnly = false;
+    elements.promptFilter.setAttribute("aria-pressed", "false");
+  }
+  state.items = [];
+  state.offset = 0;
+  state.exhausted = false;
+  renderActiveFilters();
+  updateViewHeading();
+  loadImages(true);
+}
+
+async function toggleFavorite(item) {
+  try {
+    const payload = await api("/api/favorite", {
+      method: "POST",
+      body: JSON.stringify({ key: item.key, favorite: !item.favorite }),
+    });
+    const wasFavorite = item.favorite;
+    item.favorite = payload.favorite;
+    const storedItem = state.items.find((candidate) => candidate.key === item.key);
+    if (storedItem) storedItem.favorite = item.favorite;
+    state.favoriteCount += payload.favorite ? 1 : wasFavorite ? -1 : 0;
+    elements.favoriteCount.textContent = Math.max(0, state.favoriteCount).toLocaleString("zh-CN");
+    const card = elements.gallery.querySelector(`[data-id="${item.id}"]`);
+    const button = card?.querySelector(".card-favorite");
+    if (button) {
+      button.textContent = item.favorite ? "♥" : "♡";
+      button.classList.toggle("is-favorite", item.favorite);
+      button.setAttribute("aria-label", item.favorite ? "取消收藏" : "收藏图片");
+    }
+    if (state.previewItem?.key === item.key) {
+      state.previewItem.favorite = item.favorite;
+      renderPreviewFavorite();
+    }
+    if (state.view === "favorites" && !item.favorite && !elements.preview.open) {
+      state.items = state.items.filter((candidate) => candidate.key !== item.key);
+      card?.remove();
+      state.total = Math.max(0, state.total - 1);
+      updateResultSummary();
+      showEmptyIfNeeded();
+    }
+    toast(item.favorite ? "已加入收藏" : "已取消收藏");
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function renderPreviewFavorite() {
+  const favorite = Boolean(state.previewItem?.favorite);
+  elements.detailFavorite.textContent = favorite ? "♥" : "♡";
+  elements.detailFavorite.classList.toggle("is-favorite", favorite);
+  elements.detailFavorite.setAttribute("aria-label", favorite ? "取消收藏" : "收藏图片");
+}
+
+function renderDetailTags(item = state.previewItem) {
+  const tags = item?.tags || [];
+  elements.detailTags.replaceChildren();
+  if (!tags.length) {
+    const empty = document.createElement("p");
+    empty.className = "tag-empty";
+    empty.textContent = "还没有自定义标签。";
+    elements.detailTags.append(empty);
+  } else {
+    for (const tag of tags) {
+      const chip = document.createElement("span");
+      chip.className = "detail-tag";
+      chip.textContent = tag;
+      elements.detailTags.append(chip);
+    }
+  }
+  elements.editTags.textContent = tags.length ? "修改标签" : "添加标签";
+}
+
+function showTagEditor() {
+  if (!state.previewItem) return;
+  elements.tagInput.value = (state.previewItem.tags || []).join("，");
+  elements.detailTags.hidden = true;
+  elements.editTags.hidden = true;
+  elements.tagForm.hidden = false;
+  window.setTimeout(() => {
+    elements.tagInput.focus();
+    elements.tagInput.select();
+  }, 0);
+}
+
+function hideTagEditor() {
+  elements.tagForm.hidden = true;
+  elements.detailTags.hidden = false;
+  elements.editTags.hidden = false;
+}
+
+function updateItemTags(item, tags) {
+  item.tags = [...tags];
+  const storedItem = state.items.find((candidate) => candidate.key === item.key);
+  if (storedItem) storedItem.tags = [...tags];
+  if (state.previewItem?.key === item.key) state.previewItem.tags = [...tags];
+  const cardTags = elements.gallery.querySelector(`[data-id="${item.id}"] .card-tags`);
+  if (cardTags) renderCardTags(cardTags, tags);
+}
+
+async function saveCurrentTags(event) {
+  event.preventDefault();
+  const item = state.previewItem;
+  if (!item) return;
+  const original = elements.saveTags.textContent;
+  elements.saveTags.disabled = true;
+  elements.saveTags.textContent = "正在保存";
+  try {
+    const payload = await api("/api/tags", {
+      method: "POST",
+      body: JSON.stringify({ key: item.key, tags: elements.tagInput.value }),
+    });
+    updateItemTags(item, payload.tags);
+    hideTagEditor();
+    renderDetailTags(state.previewItem);
+    if (state.query) await loadImages(true);
+    toast(payload.tags.length ? "标签已保存" : "标签已清空");
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    elements.saveTags.disabled = false;
+    elements.saveTags.textContent = original;
+  }
+}
+
+function hideTagRenameForm() {
+  elements.tagRenameForm.hidden = true;
+  elements.tagRenameOriginal.value = "";
+  elements.tagRenameValue.value = "";
+}
+
+function showTagRenameForm(tag) {
+  elements.tagRenameOriginal.value = tag.name;
+  elements.tagRenameValue.value = tag.name;
+  elements.tagRenameHint.textContent = `当前标签：${tag.name}，用于 ${tag.count.toLocaleString("zh-CN")} 张图片`;
+  elements.tagRenameForm.hidden = false;
+  window.setTimeout(() => {
+    elements.tagRenameValue.focus();
+    elements.tagRenameValue.select();
+    elements.tagRenameForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, 0);
+}
+
+function renderManagedTags() {
+  const query = elements.tagManagerSearch.value.trim().toLocaleLowerCase("zh-CN");
+  const filtered = state.managedTags.filter((tag) => tag.name.toLocaleLowerCase("zh-CN").includes(query));
+  elements.tagManagerList.replaceChildren();
+  elements.tagManagerCount.textContent = query
+    ? `找到 ${filtered.length.toLocaleString("zh-CN")} 个`
+    : `${state.managedTags.length.toLocaleString("zh-CN")} 个标签`;
+  elements.tagManagerEmpty.hidden = filtered.length > 0;
+  if (!filtered.length) {
+    const hasSearch = Boolean(query);
+    elements.tagManagerEmpty.querySelector("strong").textContent = hasSearch ? "没有匹配的标签" : "还没有标签";
+    elements.tagManagerEmpty.querySelector("p").textContent = hasSearch
+      ? "换一个关键词试试。"
+      : "打开任意图片，在详情中添加第一个标签。";
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const tag of filtered) {
+    const row = document.createElement("article");
+    row.className = "tag-manager-item";
+
+    const main = document.createElement("div");
+    main.className = "tag-manager-main";
+    const name = document.createElement("strong");
+    name.textContent = tag.name;
+    const usage = document.createElement("span");
+    usage.textContent = `${tag.count.toLocaleString("zh-CN")} 张图片`;
+    main.append(name, usage);
+
+    const actions = document.createElement("div");
+    actions.className = "tag-manager-actions";
+    const rename = document.createElement("button");
+    rename.type = "button";
+    rename.textContent = "重命名";
+    rename.addEventListener("click", () => showTagRenameForm(tag));
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "delete-tag-button";
+    remove.textContent = "删除";
+    remove.addEventListener("click", () => deleteManagedTag(tag));
+    actions.append(rename, remove);
+    row.append(main, actions);
+    fragment.append(row);
+  }
+  elements.tagManagerList.append(fragment);
+}
+
+async function loadManagedTags() {
+  elements.tagManagerList.setAttribute("aria-busy", "true");
+  try {
+    const payload = await api("/api/tags");
+    state.managedTags = payload.items || [];
+    elements.tagManagerSummary.textContent = `${payload.total.toLocaleString("zh-CN")} 个标签，${payload.taggedImages.toLocaleString("zh-CN")} 张图片已标记`;
+    renderManagedTags();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    elements.tagManagerList.setAttribute("aria-busy", "false");
+  }
+}
+
+async function openTagManager() {
+  elements.tagManagerSearch.value = "";
+  hideTagRenameForm();
+  if (!elements.tagManagerDialog.open) elements.tagManagerDialog.showModal();
+  await loadManagedTags();
+}
+
+async function renameManagedTag(event) {
+  event.preventDefault();
+  const oldTag = elements.tagRenameOriginal.value;
+  const newTag = elements.tagRenameValue.value.trim();
+  if (!oldTag || !newTag) return;
+  const original = elements.saveTagRename.textContent;
+  elements.saveTagRename.disabled = true;
+  elements.saveTagRename.textContent = "正在保存";
+  try {
+    const payload = await api("/api/tags/rename", {
+      method: "POST",
+      body: JSON.stringify({ oldTag, newTag }),
+    });
+    hideTagRenameForm();
+    elements.tagManagerSearch.value = "";
+    await Promise.all([loadManagedTags(), loadImages(true)]);
+    toast(`已更新 ${payload.changed.toLocaleString("zh-CN")} 张图片`);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    elements.saveTagRename.disabled = false;
+    elements.saveTagRename.textContent = original;
+  }
+}
+
+async function deleteManagedTag(tag) {
+  const confirmed = await askConfirm({
+    title: `删除标签“${tag.name}”？`,
+    text: `这个标签将从 ${tag.count.toLocaleString("zh-CN")} 张图片中移除，图片文件不会被删除。`,
+    actionLabel: "删除标签",
+  });
+  if (!confirmed) return;
+  try {
+    const payload = await api("/api/tags/delete", {
+      method: "POST",
+      body: JSON.stringify({ tag: tag.name }),
+    });
+    hideTagRenameForm();
+    elements.tagManagerSearch.value = "";
+    await Promise.all([loadManagedTags(), loadImages(true)]);
+    toast(`已从 ${payload.changed.toLocaleString("zh-CN")} 张图片移除标签`);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function resetZoom() {
+  state.zoom = 1;
+  state.panX = 0;
+  state.panY = 0;
+  applyZoom();
+}
+
+function fitPreviewImage() {
+  const naturalWidth = elements.previewImage.naturalWidth;
+  const naturalHeight = elements.previewImage.naturalHeight;
+  if (!naturalWidth || !naturalHeight) return;
+  const areaStyle = window.getComputedStyle(panArea);
+  const horizontalPadding = parseFloat(areaStyle.paddingLeft) + parseFloat(areaStyle.paddingRight);
+  const verticalPadding = parseFloat(areaStyle.paddingTop) + parseFloat(areaStyle.paddingBottom);
+  const availableWidth = Math.max(1, panArea.clientWidth - horizontalPadding);
+  const availableHeight = Math.max(1, panArea.clientHeight - verticalPadding);
+  const fitScale = Math.min(availableWidth / naturalWidth, availableHeight / naturalHeight);
+  elements.previewImage.style.width = `${Math.max(1, naturalWidth * fitScale)}px`;
+  elements.previewImage.style.height = `${Math.max(1, naturalHeight * fitScale)}px`;
+}
+
+function applyZoom() {
+  elements.previewImage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${state.zoom})`;
+  elements.zoomLabel.textContent = state.zoom === 1 ? "适应" : `${Math.round(state.zoom * 100)}%`;
+}
+
+function changeZoom(nextZoom) {
+  state.zoom = Math.min(6, Math.max(0.55, nextZoom));
+  if (state.zoom <= 1) {
+    state.panX = 0;
+    state.panY = 0;
+  }
+  applyZoom();
+}
+
+async function openPreview(item) {
+  state.previewItem = item;
+  resetZoom();
+  hideTagEditor();
+  elements.previewLoading.hidden = false;
+  elements.previewLoading.textContent = "正在读取原图";
+  elements.previewImage.style.opacity = "0";
+  elements.previewImage.style.width = "";
+  elements.previewImage.style.height = "";
+  elements.previewImage.removeAttribute("src");
+  elements.detailName.textContent = item.stem;
+  elements.detailCategory.textContent = `${item.rootLabel} / ${item.category} / ${item.collection}`;
+  elements.detailSize.textContent = item.sizeLabel;
+  elements.detailDate.textContent = formatDate(item.modifiedAt, true);
+  elements.detailDimensions.textContent = "读取中";
+  elements.detailPrompt.textContent = "正在读取提示词";
+  elements.detailPath.textContent = `${item.rootLabel}: ${item.path}`;
+  renderPreviewFavorite();
+  renderDetailTags(item);
+  renderPreviewNavigation();
+  if (!elements.preview.open) elements.preview.showModal();
+
+  try {
+    const payload = await api(urlFor("/api/image", { key: item.key }));
+    if (state.previewItem?.key !== item.key) return;
+    state.previewItem = payload.item;
+    const detail = payload.item;
+    elements.detailName.textContent = detail.stem;
+    elements.detailCategory.textContent = `${detail.rootLabel} / ${detail.category} / ${detail.collection}`;
+    elements.detailSize.textContent = detail.sizeLabel;
+    elements.detailDate.textContent = formatDate(detail.modifiedAt, true);
+    elements.detailPrompt.textContent = detail.prompt || "这张图片没有找到提示词侧车记录。";
+    elements.copyPrompt.disabled = !detail.prompt;
+    elements.detailPath.textContent = detail.absolutePath || `${detail.rootLabel}: ${detail.path}`;
+    renderPreviewFavorite();
+    renderDetailTags(detail);
+    elements.previewImage.alt = detail.stem;
+    elements.previewImage.src = mediaUrl(detail);
+  } catch (error) {
+    elements.previewLoading.textContent = "原图读取失败";
+    elements.detailPrompt.textContent = error.message;
+  }
+}
+
+function renderPreviewNavigation() {
+  const index = state.items.findIndex((item) => item.key === state.previewItem?.key);
+  elements.previous.disabled = index <= 0;
+  elements.next.disabled = index < 0 || (index >= state.items.length - 1 && state.exhausted);
+}
+
+async function movePreview(delta) {
+  if (!state.previewItem) return;
+  let index = state.items.findIndex((item) => item.key === state.previewItem.key);
+  if (delta > 0 && index === state.items.length - 1 && !state.exhausted) {
+    await loadImages(false);
+    index = state.items.findIndex((item) => item.key === state.previewItem.key);
+  }
+  const next = state.items[index + delta];
+  if (next) openPreview(next);
+}
+
+function askConfirm({ title, text, actionLabel = "确认" }) {
+  elements.confirmTitle.textContent = title;
+  elements.confirmText.textContent = text;
+  elements.confirmAction.textContent = actionLabel;
+  elements.confirm.showModal();
+  return new Promise((resolve) => {
+    elements.confirm.addEventListener(
+      "close",
+      () => resolve(elements.confirm.returnValue === "confirm"),
+      { once: true },
+    );
+  });
+}
+
+async function deleteImage(item) {
+  if (!item) return;
+  const confirmed = await askConfirm({
+    title: "移到回收站？",
+    text: `“${item.name}”会移到图库回收站，可以随时恢复。`,
+    actionLabel: "移到回收站",
+  });
+  if (!confirmed) return;
+  try {
+    await api("/api/delete", {
+      method: "POST",
+      body: JSON.stringify({ key: item.key }),
+    });
+    if (state.previewItem?.key === item.key) {
+      if (elements.preview.open) elements.preview.close();
+      state.previewItem = null;
+    }
+    state.trashCount += 1;
+    elements.trashCount.textContent = state.trashCount.toLocaleString("zh-CN");
+    toast("图片已移到回收站");
+    await loadImages(true);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function deleteCurrentImage() {
+  await deleteImage(state.previewItem);
+}
+
+async function restoreTrashItem(item) {
+  try {
+    const payload = await api("/api/trash/restore", {
+      method: "POST",
+      body: JSON.stringify({ id: item.id }),
+    });
+    toast(`已恢复到 ${payload.path}`);
+    loadTrash(true);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function purgeTrashItem(item) {
+  const confirmed = await askConfirm({
+    title: "永久删除？",
+    text: `“${item.name}”将无法恢复，请确认不再需要这张图片。`,
+    actionLabel: "永久删除",
+  });
+  if (!confirmed) return;
+  try {
+    await api("/api/trash/delete", {
+      method: "POST",
+      body: JSON.stringify({ id: item.id }),
+    });
+    toast("图片已永久删除");
+    loadTrash(true);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function emptyTrash() {
+  const confirmed = await askConfirm({
+    title: "清空回收站？",
+    text: `回收站中的 ${state.trashCount} 张图片将永久删除，操作无法撤销。`,
+    actionLabel: "全部永久删除",
+  });
+  if (!confirmed) return;
+  try {
+    const payload = await api("/api/trash/empty", {
+      method: "POST",
+      body: "{}",
+    });
+    toast(`已永久删除 ${payload.deleted} 张图片`);
+    loadTrash(true);
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function copyPrompt() {
+  const prompt = state.previewItem?.prompt;
+  if (!prompt) return;
+  try {
+    await navigator.clipboard.writeText(prompt);
+    toast("提示词已复制");
+  } catch {
+    toast("复制失败，请手动选择提示词", true);
+  }
+}
+
+async function revealCurrent() {
+  const key = state.previewItem?.key;
+  if (!key) return;
+  try {
+    await api("/api/reveal", {
+      method: "POST",
+      body: JSON.stringify({ key }),
+    });
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+function resetFilters() {
+  state.query = "";
+  state.category = "";
+  state.promptOnly = false;
+  elements.search.value = "";
+  elements.promptFilter.setAttribute("aria-pressed", "false");
+  if (state.view === "trash") switchView("all");
+  else loadImages(true);
+}
+
+function applyTheme(theme) {
+  if (theme === "system") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.dataset.theme = theme;
+  const labels = { system: "跟随系统", light: "浅色", dark: "深色" };
+  elements.theme.textContent = labels[theme];
+  localStorage.setItem("codex-gallery-theme", theme);
+}
+
+function cycleTheme() {
+  const current = localStorage.getItem("codex-gallery-theme") || "system";
+  const next = current === "system" ? "light" : current === "light" ? "dark" : "system";
+  applyTheme(next);
+}
+
+let searchTimer = null;
+elements.search.addEventListener("input", () => {
+  window.clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(() => {
+    state.query = elements.search.value.trim();
+    if (state.view === "trash") switchView("all");
+    else loadImages(true);
+  }, 260);
+});
+
+elements.promptFilter.addEventListener("click", () => {
+  state.promptOnly = !state.promptOnly;
+  elements.promptFilter.setAttribute("aria-pressed", String(state.promptOnly));
+  loadImages(true);
+});
+
+elements.sort.addEventListener("change", () => {
+  state.sort = elements.sort.value;
+  loadImages(true);
+});
+
+elements.density.addEventListener("change", () => {
+  const density = elements.density.value;
+  document.body.dataset.density = density;
+  localStorage.setItem("codex-gallery-density", density);
+});
+
+elements.theme.addEventListener("click", cycleTheme);
+elements.tagManagerButton.addEventListener("click", openTagManager);
+elements.closeTagManager.addEventListener("click", () => elements.tagManagerDialog.close());
+elements.tagManagerSearch.addEventListener("input", renderManagedTags);
+elements.cancelTagRename.addEventListener("click", hideTagRenameForm);
+elements.tagRenameForm.addEventListener("submit", renameManagedTag);
+elements.pathSettingsButton.addEventListener("click", openPathSettings);
+elements.closePathSettings.addEventListener("click", () => elements.pathSettingsDialog.close());
+elements.addScanPathButton.addEventListener("click", () => showPathEditor());
+elements.cancelPathEdit.addEventListener("click", hidePathEditor);
+elements.scanPathForm.addEventListener("submit", savePathSettings);
+elements.pickScanPath.addEventListener("click", pickScanPath);
+elements.clearCategory.addEventListener("click", () => {
+  state.category = "";
+  loadImages(true);
+});
+elements.emptyTrash.addEventListener("click", emptyTrash);
+$("#resetFiltersButton").addEventListener("click", resetFilters);
+$("#retryButton").addEventListener("click", () => loadImages(true));
+$$(".nav-button").forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
+
+elements.rescan.addEventListener("click", async () => {
+  const original = elements.rescan.textContent;
+  elements.rescan.disabled = true;
+  elements.rescan.textContent = "正在扫描";
+  try {
+    const payload = await api("/api/rescan", { method: "POST", body: "{}" });
+    toast(`扫描完成，共 ${payload.scan.total} 张图片`);
+    await loadImages(true);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    elements.rescan.disabled = false;
+    elements.rescan.textContent = original;
+  }
+});
+
+$("#closePreview").addEventListener("click", () => elements.preview.close());
+elements.previous.addEventListener("click", () => movePreview(-1));
+elements.next.addEventListener("click", () => movePreview(1));
+elements.detailFavorite.addEventListener("click", () => state.previewItem && toggleFavorite(state.previewItem));
+elements.editTags.addEventListener("click", showTagEditor);
+elements.cancelTagEdit.addEventListener("click", hideTagEditor);
+elements.tagForm.addEventListener("submit", saveCurrentTags);
+elements.copyPrompt.addEventListener("click", copyPrompt);
+elements.reveal.addEventListener("click", revealCurrent);
+elements.delete.addEventListener("click", deleteCurrentImage);
+$("#zoomIn").addEventListener("click", () => changeZoom(state.zoom * 1.2));
+$("#zoomOut").addEventListener("click", () => changeZoom(state.zoom / 1.2));
+$("#zoomReset").addEventListener("click", resetZoom);
+
+elements.previewImage.addEventListener("load", () => {
+  if (!state.previewItem) return;
+  fitPreviewImage();
+  resetZoom();
+  elements.previewLoading.hidden = true;
+  elements.previewImage.style.opacity = "1";
+  elements.detailDimensions.textContent = `${elements.previewImage.naturalWidth.toLocaleString("zh-CN")} × ${elements.previewImage.naturalHeight.toLocaleString("zh-CN")} px`;
+});
+
+elements.previewImage.addEventListener("error", () => {
+  elements.previewLoading.hidden = false;
+  elements.previewLoading.textContent = "原图读取失败";
+});
+
+window.addEventListener("resize", () => {
+  if (!elements.preview.open || !elements.previewImage.complete) return;
+  fitPreviewImage();
+  resetZoom();
+});
+
+elements.previewStage.addEventListener("wheel", (event) => {
+  if (!elements.preview.open) return;
+  event.preventDefault();
+  changeZoom(state.zoom * (event.deltaY < 0 ? 1.12 : 0.89));
+}, { passive: false });
+
+const panArea = $(".image-pan-area");
+panArea.addEventListener("pointerdown", (event) => {
+  if (state.zoom <= 1) return;
+  state.dragging = true;
+  state.dragStartX = event.clientX;
+  state.dragStartY = event.clientY;
+  state.panStartX = state.panX;
+  state.panStartY = state.panY;
+  panArea.setPointerCapture(event.pointerId);
+});
+
+panArea.addEventListener("pointermove", (event) => {
+  if (!state.dragging) return;
+  state.panX = state.panStartX + event.clientX - state.dragStartX;
+  state.panY = state.panStartY + event.clientY - state.dragStartY;
+  applyZoom();
+});
+
+function endDrag(event) {
+  state.dragging = false;
+  if (event.pointerId !== undefined && panArea.hasPointerCapture(event.pointerId)) {
+    panArea.releasePointerCapture(event.pointerId);
+  }
+}
+
+panArea.addEventListener("pointerup", endDrag);
+panArea.addEventListener("pointercancel", endDrag);
+
+elements.preview.addEventListener("click", (event) => {
+  if (event.target === elements.preview) elements.preview.close();
+});
+elements.preview.addEventListener("close", hideTagEditor);
+
+elements.pathSettingsDialog.addEventListener("click", (event) => {
+  if (event.target === elements.pathSettingsDialog) elements.pathSettingsDialog.close();
+});
+
+elements.tagManagerDialog.addEventListener("click", (event) => {
+  if (event.target === elements.tagManagerDialog) elements.tagManagerDialog.close();
+});
+elements.tagManagerDialog.addEventListener("close", hideTagRenameForm);
+
+document.addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    elements.search.focus();
+    elements.search.select();
+    return;
+  }
+  if (!elements.preview.open) return;
+  if (event.key === "ArrowLeft") movePreview(-1);
+  if (event.key === "ArrowRight") movePreview(1);
+  if (event.key === "+" || event.key === "=") changeZoom(state.zoom * 1.2);
+  if (event.key === "-") changeZoom(state.zoom / 1.2);
+  if (event.key === "0") resetZoom();
+});
+
+const observer = new IntersectionObserver((entries) => {
+  if (entries.some((entry) => entry.isIntersecting) && state.view !== "trash") {
+    loadImages(false);
+  }
+}, { rootMargin: "600px 0px" });
+observer.observe(elements.sentinel);
+
+async function initialize() {
+  const density = localStorage.getItem("codex-gallery-density") || "standard";
+  elements.density.value = density;
+  document.body.dataset.density = density;
+  applyTheme(localStorage.getItem("codex-gallery-theme") || "system");
+  try {
+    const config = await api("/api/config");
+    state.paths = config.paths || [];
+    updateDefaultPathDisplay();
+    elements.pickScanPath.hidden = !config.nativeFolderPicker;
+    elements.searchShortcut.textContent = config.platform === "darwin" ? "⌘ K" : "Ctrl K";
+    elements.reveal.textContent = config.platform === "darwin"
+      ? "在 Finder 中显示"
+      : config.platform === "win32"
+        ? "在文件资源管理器中显示"
+        : "在文件管理器中显示";
+    if (!config.pillow) toast("未检测到 Pillow，将直接加载原图缩略", true);
+  } catch {
+    elements.rootPath.textContent = "无法读取图库目录";
+  }
+  loadImages(true);
+}
+
+initialize();

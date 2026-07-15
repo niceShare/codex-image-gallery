@@ -1,0 +1,67 @@
+# Codex Image Gallery
+
+
+A local-first web gallery for Codex and AI-generated images. It scans folders you choose and turns scattered image files into a searchable library with categories, prompt metadata, favorites, custom tags, full-image preview, and a recoverable trash workflow.
+
+[中文说明](README.md)
+
+## Highlights
+
+- Add, edit, remove, and select a default scan path
+- Search filenames, paths, categories, tags, and generation prompts
+- Read prompt metadata from adjacent JSON sidecar files
+- Favorite images and edit per-image tags
+- Search, rename, and delete tags from a central tag manager
+- Fit portrait, landscape, ultra-wide, and ultra-tall images in the preview
+- Generate local WebP thumbnails and load large libraries incrementally
+- Light, dark, and system themes
+- Listen on `127.0.0.1` by default and never upload images
+- Launch scripts for macOS, Linux, and Windows
+
+## Quick start
+
+Python 3.10 or newer is required. Pillow is recommended for thumbnail generation; the app can still run without it.
+
+```bash
+cd codex-image-gallery
+python3 -m pip install -r requirements.txt
+python3 server.py --open
+```
+
+You can also use `start.command` on macOS, `start.sh` on Linux, or `start.bat` on Windows. The default URL is [http://127.0.0.1:4177](http://127.0.0.1:4177).
+
+On a fresh install, `~/Pictures` is provided as the default scan path. You can change it, add more paths, or remove paths from the settings dialog.
+
+## Local data and privacy
+
+Configuration, favorites, tags, thumbnails, and the gallery trash are stored in `~/.codex-image-gallery` by default. Images are never copied into the repository or sent to a third-party service.
+
+For backward compatibility, an existing `.codex-image-library` directory next to an older installation is reused automatically.
+
+Deleting an image first moves it and its prompt sidecar into the gallery trash. A file is removed permanently only after using “Delete permanently” or “Empty trash.”
+
+## Configuration
+
+```bash
+CODEX_IMAGE_ROOT="$HOME/Pictures/AI" \
+CODEX_IMAGE_STATE_DIR="$HOME/.codex-image-gallery" \
+python3 server.py --open
+```
+
+Run `python3 server.py --help` for all command-line options. Network access is disabled by default; a non-loopback host requires the explicit `--allow-network` option and should only be used on trusted networks.
+
+## Development
+
+The project has no frontend build step. The backend uses the Python standard library, while the UI uses vanilla HTML, CSS, and JavaScript.
+
+```bash
+python3 -m unittest discover -s tests -v
+python3 -m py_compile server.py
+node --check static/app.js
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) before contributing.
+
+## License
+
+[MIT](LICENSE)
