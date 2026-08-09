@@ -44,6 +44,8 @@
 
         <div class="sidebar-footer">
           <button id="tagManagerButton" class="secondary-button full-width" type="button">标签管理</button>
+          <button id="deduplicateButton" class="secondary-button full-width" type="button">清理严格重复图片</button>
+          <button id="cleanVideoFramesButton" class="secondary-button full-width" type="button">清理 Codex 视频帧</button>
           <button id="pathSettingsButton" class="secondary-button full-width" type="button">扫描目录设置</button>
           <button id="rescanButton" class="secondary-button full-width" type="button">重新扫描目录</button>
           <p id="rootPath" class="root-path" title="本地图库目录"></p>
@@ -58,6 +60,7 @@
             <kbd>⌘ K</kbd>
           </div>
           <div class="toolbar-actions">
+            <button id="timelineButton" class="chip-button" type="button" aria-pressed="false">时间线</button>
             <button id="promptFilter" class="chip-button" type="button" aria-pressed="false">有提示词</button>
             <label class="select-wrap">
               <span class="sr-only">排序</span>
@@ -80,6 +83,17 @@
           </div>
         </header>
 
+        <section id="facetPanel" class="facet-panel" aria-labelledby="facetTitle">
+          <div class="facet-heading">
+            <div>
+              <h2 id="facetTitle">多维筛选</h2>
+              <p>按时间、角色、场景、道具、风格、类别、色调和画幅组合查找</p>
+            </div>
+            <button id="clearFacetsButton" class="text-button" type="button" hidden>清除维度</button>
+          </div>
+          <div id="facetControls" class="facet-controls" aria-live="polite"></div>
+        </section>
+
         <section class="content-header">
           <div>
             <h2 id="viewTitle">全部图片</h2>
@@ -96,6 +110,8 @@
           </label>
           <strong id="selectedCount">已选 0 张</strong>
           <div class="batch-actions">
+            <button id="batchSaveButton" class="secondary-button" type="button">批量保存</button>
+            <button id="batchZipButton" class="secondary-button" type="button">打包 ZIP</button>
             <button id="batchTagButton" class="secondary-button" type="button">批量添加标签</button>
             <button id="batchDeleteButton" class="danger-button" type="button">批量移到回收站</button>
             <button id="clearSelectionButton" class="text-button" type="button">取消选择</button>
@@ -165,6 +181,14 @@
             </div>
           </dl>
 
+          <section class="tag-panel auto-tag-panel">
+            <div class="tag-heading">
+              <h3>自动识别维度</h3>
+              <span>本地分析</span>
+            </div>
+            <div id="detailAutoTags" class="auto-dimensions" aria-live="polite"></div>
+          </section>
+
           <section class="tag-panel">
             <div class="tag-heading">
               <h3>自定义标签</h3>
@@ -210,7 +234,7 @@
         <header class="settings-header">
           <div>
             <h2>扫描目录设置</h2>
-            <p>图库会合并扫描所有目录，并自动忽略重复图片。</p>
+            <p>图库会合并扫描所有目录；严格重复图片可从侧栏安全清理到回收站。</p>
           </div>
           <button id="closePathSettings" class="settings-close" type="button" aria-label="关闭扫描目录设置">×</button>
         </header>
@@ -303,6 +327,30 @@
         <div class="confirm-actions">
           <button id="cancelBatchTag" class="secondary-button" type="button">取消</button>
           <button id="saveBatchTags" class="primary-button" type="submit">添加标签</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="batchExportDialog" class="confirm-dialog batch-export-dialog">
+      <form id="batchExportForm">
+        <h2 id="batchExportTitle">批量保存图片</h2>
+        <p id="batchExportSummary">把已选图片复制到目标目录。</p>
+        <label class="field-block" for="batchExportPath">
+          <span>目标目录</span>
+          <div class="path-input-row">
+            <input id="batchExportPath" type="text" autocomplete="off" required placeholder="~/Pictures/Selected" />
+            <button id="pickBatchExportPath" class="secondary-button" type="button">选择文件夹</button>
+          </div>
+        </label>
+        <p class="batch-export-note">只处理图片；输出为扁平列表，遇到同名文件会自动追加序号，不会覆盖原文件。</p>
+        <div id="batchExportStatus" class="batch-export-status" role="status" aria-live="polite" hidden>
+          <div class="batch-export-progress" aria-hidden="true"><span></span></div>
+          <strong id="batchExportStatusTitle">正在处理</strong>
+          <p id="batchExportStatusText"></p>
+        </div>
+        <div class="confirm-actions">
+          <button id="cancelBatchExport" class="secondary-button" type="button">取消</button>
+          <button id="runBatchExport" class="primary-button" type="submit">开始保存</button>
         </div>
       </form>
     </dialog>

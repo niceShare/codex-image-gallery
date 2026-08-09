@@ -10,12 +10,16 @@ A local-first web gallery for Codex and AI-generated images. It scans folders yo
 - Add, edit, remove, and select a default scan path
 - Browse an expandable folder tree for every scan root and filter a folder with all descendants
 - Search filenames, paths, categories, tags, and generation prompts
+- Filter by locally inferred time, role, scene, prop, style, type, tone, orientation, resolution, project, source, and format
+- Browse with combined facets or a month-by-month timeline
 - Read prompt metadata from adjacent JSON sidecar files
 - Favorite images and edit per-image tags
-- Select visible images to add tags or move them to the recoverable trash in batches
+- Select visible images to copy into a chosen folder, package as ZIP, add tags, or move to the recoverable trash in batches
 - Search, rename, and delete tags from a central tag manager
 - Fit portrait, landscape, ultra-wide, and ultra-tall images in the preview
 - Generate local WebP thumbnails and load large libraries incrementally
+- Clean exact-hash duplicates while prioritizing favorites, prompts, and custom tags; removed copies remain recoverable
+- Detect and clean Codex video frames into the recoverable trash together with prompt sidecars
 - Light, dark, and system themes
 - Listen on `127.0.0.1` by default and never upload images
 - Launch scripts for macOS, Linux, and Windows

@@ -21,6 +21,7 @@ import time
 import urllib.parse
 import uuid
 import webbrowser
+import zipfile
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,7 +57,8 @@ TRASH_DIR = STATE_DIR / "trash"
 STATE_FILE = STATE_DIR / "state.json"
 TRASH_FILE = STATE_DIR / "trash.json"
 PATHS_FILE = STATE_DIR / "paths.json"
-APP_VERSION = "1.1.0"
+ANALYSIS_FILE = STATE_DIR / "analysis.json"
+APP_VERSION = "1.3.0"
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
 SKIP_DIRECTORY_NAMES = {
@@ -70,24 +72,156 @@ SKIP_DIRECTORY_NAMES = {
     "__pycache__",
 }
 MAX_JSON_BYTES = 6 * 1024 * 1024
+MAX_STATE_JSON_BYTES = 256 * 1024 * 1024
 MAX_BATCH_ITEMS = 1000
 THUMBNAIL_WORKERS = threading.BoundedSemaphore(3)
 
+FACET_DEFINITIONS = (
+    ("time", "时间"),
+    ("role", "角色"),
+    ("scene", "场景"),
+    ("prop", "道具"),
+    ("style", "风格"),
+    ("type", "类别"),
+    ("tone", "色调"),
+    ("orientation", "画幅"),
+    ("resolution", "清晰度"),
+    ("project", "项目"),
+    ("source", "来源"),
+    ("format", "格式"),
+)
+FACET_VALUE_LIMITS = {
+    "time": 72,
+    "project": 100,
+    "source": 40,
+    "format": 20,
+}
+SEMANTIC_RULES: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
+    "role": (
+        ("女性", ("女孩", "女生", "女性", "女人", "少女", "女主", "woman", "girl", "female")),
+        ("男性", ("男孩", "男生", "男性", "男人", "少年", "男主", "man", "boy", "male")),
+        ("儿童", ("儿童", "孩子", "小孩", "宝宝", "婴儿", "child", "kid", "baby")),
+        ("老人", ("老人", "老者", "爷爷", "奶奶", "elderly", "old man", "old woman")),
+        ("人物", ("人物", "角色", "人像", "肖像", "全身", "半身", "portrait", "character", "person")),
+        ("动物", ("动物", "宠物", "animal", "pet")),
+        ("猫", ("猫", "小猫", "cat", "kitten")),
+        ("狗", ("狗", "小狗", "犬", "dog", "puppy")),
+        ("狐狸", ("狐狸", "狐妖", "狐灵", "fox")),
+        ("龙", ("龙族", "神龙", "巨龙", "dragon")),
+        ("怪物", ("怪物", "妖怪", "魔物", "monster", "creature")),
+        ("机器人", ("机器人", "机甲", "机械人", "robot", "android", "mecha")),
+    ),
+    "scene": (
+        ("城市", ("城市", "都市", "城镇", "city", "urban", "downtown")),
+        ("街道", ("街道", "街景", "巷子", "street", "alley")),
+        ("室内", ("室内", "房间", "客厅", "卧室", "办公室", "indoor", "interior", "room")),
+        ("户外", ("户外", "野外", "室外", "outdoor", "exterior")),
+        ("森林", ("森林", "树林", "丛林", "forest", "jungle", "woods")),
+        ("山地", ("山脉", "山峰", "峡谷", "悬崖", "mountain", "canyon", "cliff")),
+        ("海洋", ("海洋", "海边", "沙滩", "湖泊", "ocean", "sea", "beach", "lake")),
+        ("天空", ("天空", "云海", "云层", "sky", "cloud")),
+        ("沙漠", ("沙漠", "荒漠", "desert")),
+        ("雪地", ("雪地", "冰原", "冰川", "snow", "winter", "glacier")),
+        ("宫殿", ("宫殿", "神殿", "城堡", "palace", "temple", "castle")),
+        ("战场", ("战场", "战争", "battlefield", "battle", "war")),
+        ("太空", ("太空", "宇宙", "星球", "space", "galaxy", "planet")),
+        ("夜景", ("夜景", "夜晚", "月夜", "night", "midnight")),
+        ("日景", ("白天", "日景", "清晨", "黄昏", "daylight", "sunrise", "sunset")),
+    ),
+    "prop": (
+        ("武器", ("武器", "兵器", "weapon")),
+        ("剑", ("长剑", "宝剑", "刀剑", "sword", "blade")),
+        ("枪械", ("枪械", "手枪", "步枪", "rifle", "pistol", "gun")),
+        ("车辆", ("车辆", "汽车", "摩托", "卡车", "vehicle", "car", "motorcycle", "truck")),
+        ("飞行器", ("飞船", "飞机", "直升机", "spaceship", "aircraft", "helicopter")),
+        ("建筑", ("建筑", "楼房", "房屋", "architecture", "building", "house")),
+        ("家具", ("家具", "桌子", "椅子", "沙发", "furniture", "table", "chair", "sofa")),
+        ("食物", ("食物", "美食", "甜点", "饮料", "food", "dessert", "drink")),
+        ("首饰", ("首饰", "珠宝", "项链", "戒指", "jewelry", "necklace", "ring")),
+        ("乐器", ("乐器", "吉他", "钢琴", "instrument", "guitar", "piano")),
+        ("书籍", ("书本", "书籍", "书架", "book", "bookshelf")),
+        ("数码设备", ("手机", "电脑", "相机", "phone", "computer", "camera")),
+    ),
+    "style": (
+        ("摄影写实", ("写实", "真实摄影", "照片级", "photorealistic", "photography", "realistic")),
+        ("3D", ("3d", "三维", "c4d", "blender", "octane", "unreal engine")),
+        ("动漫", ("动漫", "二次元", "日漫", "anime", "manga")),
+        ("插画", ("插画", "绘本", "illustration", "illustrated")),
+        ("水彩", ("水彩", "watercolor")),
+        ("油画", ("油画", "oil painting")),
+        ("素描", ("素描", "铅笔画", "sketch", "pencil drawing")),
+        ("漫画", ("漫画", "条漫", "comic", "cartoon")),
+        ("像素", ("像素风", "像素艺术", "pixel art", "pixelated")),
+        ("赛博朋克", ("赛博朋克", "霓虹未来", "cyberpunk", "neon future")),
+        ("中国风", ("中国风", "国风", "古风", "水墨", "chinese style", "ink wash")),
+        ("极简", ("极简", "简约", "minimal", "minimalist")),
+        ("复古", ("复古", "怀旧", "retro", "vintage")),
+        ("黏土", ("黏土", "粘土", "clay", "claymation")),
+        ("电影感", ("电影感", "电影级", "大片感", "cinematic", "film still")),
+        ("低多边形", ("低多边形", "low poly", "low-poly")),
+        ("扁平设计", ("扁平", "flat design", "vector style")),
+    ),
+    "type": (
+        ("角色图", ("角色设定", "角色卡", "角色信息", "人物设定", "character design", "character sheet")),
+        ("场景图", ("场景设定", "场景概念", "环境概念", "scene design", "environment concept")),
+        ("视频帧", ("视频帧", "抽帧", "scene_", "frame_", "video_analysis", "storyboard frame")),
+        ("分镜", ("分镜", "镜头脚本", "storyboard", "shot list")),
+        ("海报", ("海报", "poster")),
+        ("封面", ("封面", "cover", "thumbnail")),
+        ("壁纸", ("壁纸", "wallpaper")),
+        ("信息图", ("信息图", "知识卡片", "长图", "infographic")),
+        ("产品图", ("产品图", "商品图", "电商图", "product shot", "product photo")),
+        ("图标", ("图标", "icon")),
+        ("Logo", ("logo", "标志设计", "品牌标识")),
+        ("界面设计", ("ui设计", "界面设计", "网页设计", "dashboard", "web design", "app design")),
+        ("截图", ("截图", "截屏", "screenshot", "screen shot")),
+        ("表情包", ("表情包", "贴纸", "emoji", "sticker", "meme")),
+        ("照片", ("照片", "摄影", "photo", "photograph")),
+    ),
+    "tone": (
+        ("黑白", ("黑白", "单色", "monochrome", "black and white", "grayscale")),
+        ("暖色", ("暖色", "金色", "橙色", "warm tone", "golden")),
+        ("冷色", ("冷色", "蓝色调", "冰蓝", "cool tone", "blue tone")),
+        ("暗色", ("暗色", "低调光", "黑暗", "dark", "low key")),
+        ("明亮", ("明亮", "高调光", "通透", "bright", "high key")),
+        ("鲜艳", ("鲜艳", "高饱和", "vibrant", "colorful", "saturated")),
+        ("柔和", ("柔和", "低饱和", "粉彩", "soft color", "pastel", "muted")),
+    ),
+}
+ASCII_KEYWORD_PATTERNS = {
+    keyword.casefold(): re.compile(
+        rf"(?<![a-z0-9]){re.escape(keyword.casefold())}(?![a-z0-9])"
+    )
+    for rules in SEMANTIC_RULES.values()
+    for _, keywords in rules
+    for keyword in keywords
+    if re.fullmatch(r"[a-z0-9][a-z0-9 _-]*", keyword.casefold())
+}
+
 INDEX_LOCK = threading.RLock()
 STATE_LOCK = threading.RLock()
+SCAN_LOCK = threading.Lock()
+DEDUPE_LOCK = threading.Lock()
+EXPORT_LOCK = threading.Lock()
+VIDEO_FRAME_CLEANUP_LOCK = threading.Lock()
 INDEX: list[dict[str, Any]] = []
 INDEX_BY_KEY: dict[str, dict[str, Any]] = {}
 FAVORITES: set[str] = set()
 CUSTOM_TAGS: dict[str, list[str]] = {}
+IMAGE_ANALYSIS_CACHE: dict[str, dict[str, Any]] = {}
+ANALYSIS_CACHE_DIRTY = False
 TRASH_ITEMS: list[dict[str, Any]] = []
 SCAN_PATHS: list[dict[str, str]] = []
 DEFAULT_PATH_ID = ""
 SCAN_INFO: dict[str, Any] = {
     "scannedAt": None,
+    "scanning": False,
+    "scanError": None,
     "total": 0,
     "totalBytes": 0,
     "categories": [],
     "folders": [],
+    "facets": [],
 }
 
 
@@ -96,9 +230,9 @@ def ensure_state_dirs() -> None:
         directory.mkdir(parents=True, exist_ok=True)
 
 
-def load_json(path: Path, default: Any) -> Any:
+def load_json(path: Path, default: Any, max_bytes: int = MAX_JSON_BYTES) -> Any:
     try:
-        if not path.exists() or path.stat().st_size > MAX_JSON_BYTES:
+        if not path.exists() or path.stat().st_size > max_bytes:
             return default
         with path.open("r", encoding="utf-8") as handle:
             return json.load(handle)
@@ -300,11 +434,12 @@ def normalize_custom_tags(value: Any) -> list[str]:
 
 
 def load_persistent_state() -> None:
-    global FAVORITES, CUSTOM_TAGS, TRASH_ITEMS
+    global FAVORITES, CUSTOM_TAGS, TRASH_ITEMS, IMAGE_ANALYSIS_CACHE, ANALYSIS_CACHE_DIRTY
     ensure_state_dirs()
     load_scan_path_config()
-    state = load_json(STATE_FILE, {"favorites": []})
-    trash = load_json(TRASH_FILE, [])
+    state = load_json(STATE_FILE, {"favorites": []}, MAX_STATE_JSON_BYTES)
+    trash = load_json(TRASH_FILE, [], MAX_STATE_JSON_BYTES)
+    analysis = load_json(ANALYSIS_FILE, {}, MAX_STATE_JSON_BYTES)
     with STATE_LOCK:
         FAVORITES = {
             str(item)
@@ -318,6 +453,16 @@ def load_persistent_state() -> None:
             if isinstance(key, str) and (tags := normalize_custom_tags(value))
         } if isinstance(raw_tags, dict) else {}
         TRASH_ITEMS = trash if isinstance(trash, list) else []
+        IMAGE_ANALYSIS_CACHE = {
+            str(key): value
+            for key, value in analysis.items()
+            if isinstance(key, str)
+            and isinstance(value, dict)
+            and isinstance(value.get("version"), str)
+            and isinstance(value.get("width"), int)
+            and isinstance(value.get("height"), int)
+        } if isinstance(analysis, dict) else {}
+        ANALYSIS_CACHE_DIRTY = False
 
 
 def persist_user_state() -> None:
@@ -333,6 +478,43 @@ def persist_user_state() -> None:
 
 def persist_favorites() -> None:
     persist_user_state()
+
+
+def image_dimensions(record_key: str, file_version: str, image_path: Path) -> tuple[int, int]:
+    global ANALYSIS_CACHE_DIRTY
+    with STATE_LOCK:
+        cached = IMAGE_ANALYSIS_CACHE.get(record_key)
+        if cached and cached.get("version") == file_version:
+            return int(cached.get("width", 0)), int(cached.get("height", 0))
+    width = height = 0
+    if PIL_AVAILABLE:
+        try:
+            with Image.open(image_path) as image:
+                width, height = (int(value) for value in image.size)
+        except (OSError, ValueError, TypeError):
+            width = height = 0
+    with STATE_LOCK:
+        IMAGE_ANALYSIS_CACHE[record_key] = {
+            "version": file_version,
+            "width": width,
+            "height": height,
+        }
+        ANALYSIS_CACHE_DIRTY = True
+    return width, height
+
+
+def persist_analysis_cache(valid_keys: set[str]) -> None:
+    global ANALYSIS_CACHE_DIRTY
+    with STATE_LOCK:
+        stale_keys = set(IMAGE_ANALYSIS_CACHE) - valid_keys
+        if stale_keys:
+            for key in stale_keys:
+                IMAGE_ANALYSIS_CACHE.pop(key, None)
+            ANALYSIS_CACHE_DIRTY = True
+        if not ANALYSIS_CACHE_DIRTY:
+            return
+        write_json_atomic(ANALYSIS_FILE, IMAGE_ANALYSIS_CACHE)
+        ANALYSIS_CACHE_DIRTY = False
 
 
 def set_custom_tags(record_key: str, value: Any) -> list[str]:
@@ -561,6 +743,143 @@ def read_image_metadata(image_path: Path) -> tuple[dict[str, Any], Path | None]:
     return {}, None
 
 
+def keyword_matches(text: str, keyword: str) -> bool:
+    normalized = keyword.casefold()
+    if normalized.endswith(("_", "-")):
+        return re.search(rf"(?<![a-z0-9]){re.escape(normalized)}", text) is not None
+    if pattern := ASCII_KEYWORD_PATTERNS.get(normalized):
+        return pattern.search(text) is not None
+    return normalized in text
+
+
+def metadata_dimension_values(metadata: dict[str, Any], keys: tuple[str, ...]) -> list[str]:
+    lowered = {str(key).casefold(): value for key, value in metadata.items()}
+    values: list[str] = []
+    for key in keys:
+        raw = lowered.get(key.casefold())
+        if isinstance(raw, str):
+            candidates = re.split(r"[,，;；/|\n]+", raw)
+        elif isinstance(raw, list):
+            candidates = [str(item) for item in raw if isinstance(item, (str, int, float))]
+        else:
+            continue
+        for candidate in candidates:
+            cleaned = re.sub(r"\s+", " ", candidate.strip())[:40]
+            if cleaned and cleaned not in values:
+                values.append(cleaned)
+    return values[:8]
+
+
+def inferred_project(folder_segments: list[str]) -> str:
+    ignored = {
+        "codex", "outputs", "output", "work", "images", "image", "assets", "asset",
+        "media", "video_analysis", "frames", "frame", "screenshots", "static", "public",
+    }
+    saw_date = False
+    for segment in folder_segments:
+        cleaned = segment.strip()
+        if re.fullmatch(r"20\d{2}[-_/]\d{2}[-_/]\d{2}", cleaned):
+            saw_date = True
+            continue
+        if cleaned.casefold() in ignored or not cleaned:
+            continue
+        if saw_date:
+            return cleaned[:80]
+    candidates = [segment for segment in folder_segments[1:] if segment.casefold() not in ignored]
+    return candidates[0][:80] if candidates else ""
+
+
+def orientation_dimensions(width: int, height: int) -> tuple[list[str], list[str]]:
+    if width <= 0 or height <= 0:
+        return [], []
+    ratio = width / height
+    if ratio >= 2.2:
+        orientation = "超宽横图"
+    elif ratio <= 0.45:
+        orientation = "超长竖图"
+    elif 0.9 <= ratio <= 1.1:
+        orientation = "方图"
+    elif ratio > 1:
+        orientation = "横图"
+    else:
+        orientation = "竖图"
+    pixels = width * height
+    if pixels >= 8_000_000:
+        resolution = "超清 8MP+"
+    elif pixels >= 2_000_000:
+        resolution = "高清 2MP+"
+    elif pixels < 500_000:
+        resolution = "小图"
+    else:
+        resolution = "标准清晰度"
+    return [orientation], [resolution]
+
+
+def infer_dimensions(
+    *,
+    image_path: Path,
+    record_key: str,
+    file_version: str,
+    relative: str,
+    folder_segments: list[str],
+    stem: str,
+    prompt: str,
+    metadata: dict[str, Any],
+    created_at: str,
+    root_label: str,
+    extension: str,
+) -> tuple[dict[str, list[str]], int, int, str]:
+    searchable = "\n".join(
+        (
+            relative,
+            stem,
+            prompt,
+            str(metadata.get("category", "")),
+            str(metadata.get("collection", "")),
+            str(metadata.get("tags", "")),
+        )
+    ).casefold()
+    dimensions: dict[str, list[str]] = {identifier: [] for identifier, _ in FACET_DEFINITIONS}
+    for identifier, rules in SEMANTIC_RULES.items():
+        for label, keywords in rules:
+            if any(keyword_matches(searchable, keyword) for keyword in keywords):
+                dimensions[identifier].append(label)
+
+    metadata_fields = {
+        "role": ("character", "characters", "character_name", "subject", "角色", "人物"),
+        "scene": ("scene", "environment", "location", "场景", "地点"),
+        "prop": ("prop", "props", "object", "objects", "道具", "物品"),
+        "style": ("style", "art_style", "visual_style", "风格"),
+        "type": ("type", "image_type", "category", "类别"),
+        "tone": ("tone", "color", "palette", "色调", "配色"),
+    }
+    for identifier, keys in metadata_fields.items():
+        for value in metadata_dimension_values(metadata, keys):
+            if value not in dimensions[identifier]:
+                dimensions[identifier].append(value)
+
+    width, height = image_dimensions(record_key, file_version, image_path)
+    dimensions["orientation"], dimensions["resolution"] = orientation_dimensions(width, height)
+    timeline_month = created_at[:7] if re.match(r"^20\d{2}-\d{2}", created_at) else ""
+    if timeline_month:
+        dimensions["time"] = [timeline_month]
+    project = inferred_project(folder_segments)
+    if project:
+        dimensions["project"] = [project]
+    source_values = [root_label]
+    if folder_segments and folder_segments[0] not in source_values:
+        source_values.append(folder_segments[0])
+    dimensions["source"] = source_values
+    dimensions["format"] = [extension.upper()] if extension else []
+
+    dimensions = {
+        identifier: list(dict.fromkeys(value for value in values if value))[:12]
+        for identifier, values in dimensions.items()
+        if values
+    }
+    return dimensions, width, height, timeline_month
+
+
 def record_from_path(image_path: Path, root_config: dict[str, str]) -> dict[str, Any] | None:
     root_path = Path(root_config["path"])
     try:
@@ -584,6 +903,26 @@ def record_from_path(image_path: Path, root_config: dict[str, str]) -> dict[str,
 
     metadata_category = metadata.get("category")
     metadata_collection = metadata.get("collection")
+    extension = image_path.suffix.lower().lstrip(".")
+    file_version = f"{stat.st_mtime_ns:x}-{stat.st_size:x}"
+    dimensions, width, height, timeline_month = infer_dimensions(
+        image_path=image_path,
+        record_key=record_key,
+        file_version=file_version,
+        relative=relative,
+        folder_segments=folder_segments,
+        stem=image_path.stem,
+        prompt=prompt,
+        metadata=metadata,
+        created_at=created_at,
+        root_label=root_config["label"],
+        extension=extension,
+    )
+    auto_tags = [
+        value
+        for identifier in ("role", "scene", "prop", "style", "type", "tone", "orientation")
+        for value in dimensions.get(identifier, [])
+    ]
     return {
         "id": hashlib.sha1(record_key.encode("utf-8")).hexdigest()[:16],
         "key": record_key,
@@ -600,9 +939,9 @@ def record_from_path(image_path: Path, root_config: dict[str, str]) -> dict[str,
         "folderSegments": folder_segments,
         "metadataCategory": metadata_category if isinstance(metadata_category, str) else "",
         "metadataCollection": metadata_collection if isinstance(metadata_collection, str) else "",
-        "extension": image_path.suffix.lower().lstrip("."),
+        "extension": extension,
         "bytes": stat.st_size,
-        "fileVersion": f"{stat.st_mtime_ns:x}-{stat.st_size:x}",
+        "fileVersion": file_version,
         "sizeLabel": display_size(stat.st_size),
         "mtime": stat.st_mtime,
         "modifiedAt": iso_from_timestamp(stat.st_mtime),
@@ -610,6 +949,11 @@ def record_from_path(image_path: Path, root_config: dict[str, str]) -> dict[str,
         "prompt": prompt,
         "hasPrompt": bool(prompt),
         "sidecarPath": sidecar.relative_to(root_path).as_posix() if sidecar else "",
+        "width": width,
+        "height": height,
+        "timelineMonth": timeline_month,
+        "dimensions": dimensions,
+        "autoTags": list(dict.fromkeys(auto_tags))[:24],
     }
 
 
@@ -673,11 +1017,20 @@ def rebuild_scan_aggregates() -> None:
     with INDEX_LOCK:
         records = list(INDEX)
     category_counts: dict[str, int] = {}
+    facet_counts: dict[str, dict[str, int]] = {
+        identifier: {} for identifier, _ in FACET_DEFINITIONS
+    }
     total_bytes = 0
     for record in records:
         category = record["category"]
         category_counts[category] = category_counts.get(category, 0) + 1
         total_bytes += record["bytes"]
+        for identifier, values in record.get("dimensions", {}).items():
+            counts = facet_counts.get(identifier)
+            if counts is None:
+                continue
+            for value in values:
+                counts[value] = counts.get(value, 0) + 1
     categories = [
         {"name": name, "count": count}
         for name, count in sorted(
@@ -685,6 +1038,24 @@ def rebuild_scan_aggregates() -> None:
             key=lambda item: (-item[1], item[0]),
         )
     ]
+    facets = []
+    for identifier, label in FACET_DEFINITIONS:
+        counts = facet_counts[identifier]
+        if identifier == "time":
+            values = sorted(counts.items(), key=lambda item: item[0], reverse=True)
+        else:
+            values = sorted(counts.items(), key=lambda item: (-item[1], item[0].casefold()))
+        limit = FACET_VALUE_LIMITS.get(identifier, 60)
+        facets.append(
+            {
+                "id": identifier,
+                "label": label,
+                "values": [
+                    {"value": value, "count": count}
+                    for value, count in values[:limit]
+                ],
+            }
+        )
     folders = build_folder_tree(records)
     with INDEX_LOCK:
         SCAN_INFO.update(
@@ -694,47 +1065,83 @@ def rebuild_scan_aggregates() -> None:
                 "totalSizeLabel": display_size(total_bytes),
                 "categories": categories,
                 "folders": folders,
+                "facets": facets,
             }
         )
 
 
 def scan_library() -> dict[str, Any]:
-    records: list[dict[str, Any]] = []
-    seen_absolute_paths: set[str] = set()
-    for root_config in configured_paths():
-        root_path = Path(root_config["path"])
-        if not root_path.is_dir() or root_path in {STATE_DIR, APP_DIR}:
-            continue
-        for base, directory_names, filenames in os.walk(root_path, followlinks=False):
-            directory_names[:] = [
-                name for name in directory_names if not is_skipped_directory(name)
-            ]
-            base_path = Path(base)
-            for filename in filenames:
-                if filename.startswith("."):
+    with SCAN_LOCK:
+        with INDEX_LOCK:
+            SCAN_INFO["scanning"] = True
+            SCAN_INFO["scanError"] = None
+        try:
+            records: list[dict[str, Any]] = []
+            seen_absolute_paths: set[str] = set()
+            for root_config in configured_paths():
+                root_path = Path(root_config["path"])
+                if not root_path.is_dir() or root_path in {STATE_DIR, APP_DIR}:
                     continue
-                image_path = base_path / filename
-                if image_path.suffix.lower() not in IMAGE_EXTENSIONS:
-                    continue
-                absolute_key = str(image_path.resolve(strict=False))
-                if absolute_key in seen_absolute_paths:
-                    continue
-                record = record_from_path(image_path, root_config)
-                if record:
-                    seen_absolute_paths.add(absolute_key)
-                    records.append(record)
+                for base, directory_names, filenames in os.walk(root_path, followlinks=False):
+                    directory_names[:] = [
+                        name for name in directory_names if not is_skipped_directory(name)
+                    ]
+                    base_path = Path(base)
+                    for filename in filenames:
+                        if filename.startswith("."):
+                            continue
+                        image_path = base_path / filename
+                        if image_path.suffix.lower() not in IMAGE_EXTENSIONS:
+                            continue
+                        absolute_key = str(image_path.resolve(strict=False))
+                        if absolute_key in seen_absolute_paths:
+                            continue
+                        record = record_from_path(image_path, root_config)
+                        if record:
+                            seen_absolute_paths.add(absolute_key)
+                            records.append(record)
 
-    records.sort(key=lambda item: item["mtime"], reverse=True)
-    scanned_at = datetime.now().astimezone().isoformat(timespec="seconds")
+            records.sort(key=lambda item: item["mtime"], reverse=True)
+            scanned_at = datetime.now().astimezone().isoformat(timespec="seconds")
+            with INDEX_LOCK:
+                INDEX[:] = records
+                INDEX_BY_KEY.clear()
+                INDEX_BY_KEY.update({record["key"]: record for record in records})
+                SCAN_INFO["scannedAt"] = scanned_at
+            rebuild_scan_aggregates()
+            migrate_legacy_favorites(records)
+            persist_analysis_cache({record["key"] for record in records})
+            with INDEX_LOCK:
+                return dict(SCAN_INFO)
+        except Exception as error:
+            with INDEX_LOCK:
+                SCAN_INFO["scanError"] = str(error) or error.__class__.__name__
+            raise
+        finally:
+            with INDEX_LOCK:
+                SCAN_INFO["scanning"] = False
+
+
+def start_scan_in_background() -> threading.Thread | None:
     with INDEX_LOCK:
-        INDEX[:] = records
-        INDEX_BY_KEY.clear()
-        INDEX_BY_KEY.update({record["key"]: record for record in records})
-        SCAN_INFO["scannedAt"] = scanned_at
-    rebuild_scan_aggregates()
-    migrate_legacy_favorites(records)
-    with INDEX_LOCK:
-        return dict(SCAN_INFO)
+        if SCAN_INFO.get("scanning"):
+            return None
+        SCAN_INFO["scanning"] = True
+        SCAN_INFO["scanError"] = None
+
+    def run() -> None:
+        try:
+            scan = scan_library()
+            print(
+                f"扫描完成：{scan['total']} 张图片，{scan['totalSizeLabel']}，"
+                f"{len(scan['categories'])} 个分类"
+            )
+        except Exception as error:
+            print(f"扫描失败：{error}", file=sys.stderr)
+
+    thread = threading.Thread(target=run, name="gallery-scan", daemon=True)
+    thread.start()
+    return thread
 
 
 def migrate_legacy_favorites(records: list[dict[str, Any]]) -> None:
@@ -787,6 +1194,11 @@ def summarize_record(record: dict[str, Any]) -> dict[str, Any]:
             "modifiedAt",
             "createdAt",
             "hasPrompt",
+            "width",
+            "height",
+            "timelineMonth",
+            "dimensions",
+            "autoTags",
         )
     } | {
         "favorite": favorite,
@@ -836,6 +1248,12 @@ def query_images(params: dict[str, list[str]]) -> dict[str, Any]:
     favorites_only = params.get("favorite", ["0"])[0] == "1"
     prompt_only = params.get("hasPrompt", ["0"])[0] == "1"
     sort_mode = params.get("sort", ["newest"])[0]
+    facet_filters: dict[str, list[str]] = {}
+    valid_facets = {identifier for identifier, _ in FACET_DEFINITIONS}
+    for raw_filter in params.get("facet", []):
+        identifier, separator, value = raw_filter.partition(":")
+        if separator and identifier in valid_facets and value:
+            facet_filters.setdefault(identifier, []).append(value)
     try:
         offset = max(0, int(params.get("offset", ["0"])[0]))
         limit = min(120, max(1, int(params.get("limit", ["60"])[0])))
@@ -865,6 +1283,11 @@ def query_images(params: dict[str, list[str]]) -> dict[str, Any]:
             return False
         if prompt_only and not record["hasPrompt"]:
             return False
+        dimensions = record.get("dimensions", {})
+        for identifier, values in facet_filters.items():
+            available_values = dimensions.get(identifier, [])
+            if not all(value in available_values for value in values):
+                return False
         if query:
             haystack = "\n".join(
                 (
@@ -878,6 +1301,7 @@ def query_images(params: dict[str, list[str]]) -> dict[str, Any]:
                     record.get("metadataCategory", ""),
                     record.get("metadataCollection", ""),
                     record.get("prompt", ""),
+                    "\n".join(record.get("autoTags", [])),
                     "\n".join(custom_tags.get(record["key"], [])),
                 )
             ).casefold()
@@ -907,11 +1331,14 @@ def query_images(params: dict[str, list[str]]) -> dict[str, Any]:
         "trashCount": trash_count,
         "categories": scan_info.get("categories", []),
         "scannedAt": scan_info.get("scannedAt"),
+        "scanning": scan_info.get("scanning", False),
+        "scanError": scan_info.get("scanError"),
         "paths": serialize_scan_paths(),
     }
     # 文件夹树可能很大，只随第一页返回；前端后续分页会复用已加载的层级。
     if offset == 0:
         response["folders"] = scan_info.get("folders", [])
+        response["facets"] = scan_info.get("facets", [])
     return response
 
 
@@ -977,7 +1404,11 @@ def safe_state_path(relative_path: str) -> Path:
     return candidate
 
 
-def move_to_trash(record_key: str, refresh_info: bool = True) -> dict[str, Any]:
+def move_to_trash(
+    record_key: str,
+    refresh_info: bool = True,
+    persist_changes: bool = True,
+) -> dict[str, Any]:
     record = record_for_key(record_key)
     if not record:
         raise FileNotFoundError("图片不存在或已被移动")
@@ -1032,8 +1463,9 @@ def move_to_trash(record_key: str, refresh_info: bool = True) -> dict[str, Any]:
     with STATE_LOCK:
         TRASH_ITEMS.insert(0, entry)
         FAVORITES.discard(record["key"])
-        persist_trash()
-        persist_favorites()
+        if persist_changes:
+            persist_trash()
+            persist_favorites()
     with INDEX_LOCK:
         INDEX_BY_KEY.pop(record["key"], None)
         INDEX[:] = [item for item in INDEX if item["key"] != record["key"]]
@@ -1048,11 +1480,13 @@ def move_records_to_trash(keys_value: Any) -> dict[str, Any]:
     errors: list[dict[str, str]] = []
     for key in keys:
         try:
-            entry = move_to_trash(key, refresh_info=False)
+            entry = move_to_trash(key, refresh_info=False, persist_changes=False)
             deleted.append({"key": key, "trashId": entry["id"]})
         except (FileNotFoundError, OSError) as error:
             errors.append({"key": key, "error": str(error)})
     if deleted:
+        persist_trash()
+        persist_favorites()
         rebuild_scan_aggregates()
     if not deleted and errors:
         raise FileNotFoundError(errors[0]["error"])
@@ -1062,6 +1496,299 @@ def move_records_to_trash(keys_value: Any) -> dict[str, Any]:
         "failed": len(errors),
         "errors": errors,
     }
+
+
+def normalized_destination_directory(value: Any) -> Path:
+    cleaned = str(value or "").strip()
+    if not cleaned:
+        raise ValueError("请选择目标目录")
+    destination = Path(cleaned).expanduser().resolve(strict=False)
+    if not destination.exists():
+        raise FileNotFoundError("目标目录不存在")
+    if not destination.is_dir():
+        raise ValueError("目标路径不是文件夹")
+    return destination
+
+
+def unique_flat_filename(
+    filename: str,
+    used_names: set[str],
+    destination: Path | None = None,
+) -> str:
+    safe_name = Path(str(filename or "")).name.strip()
+    if not safe_name or safe_name in {".", ".."}:
+        safe_name = "image"
+    path = Path(safe_name)
+    stem = path.stem or "image"
+    suffix = path.suffix
+    candidate = safe_name
+    number = 2
+    while (
+        candidate.casefold() in used_names
+        or (
+            destination is not None
+            and (
+                (destination / candidate).exists()
+                or (destination / candidate).is_symlink()
+            )
+        )
+    ):
+        candidate = f"{stem}-{number}{suffix}"
+        number += 1
+    used_names.add(candidate.casefold())
+    return candidate
+
+
+def records_for_export(keys_value: Any) -> tuple[list[dict[str, Any]], int]:
+    keys = normalize_record_keys(keys_value)
+    records: list[dict[str, Any]] = []
+    for key in keys:
+        record = record_for_key(key)
+        if record:
+            records.append(record)
+    if not records:
+        raise FileNotFoundError("选择的图片已不存在")
+    return records, len(keys) - len(records)
+
+
+def copy_records_to_directory(keys_value: Any, destination_value: Any) -> dict[str, Any]:
+    records, missing = records_for_export(keys_value)
+    destination = normalized_destination_directory(destination_value)
+    copied: list[str] = []
+    errors: list[dict[str, str]] = []
+    used_names: set[str] = set()
+    with EXPORT_LOCK:
+        for record in records:
+            source = absolute_for_record(record)
+            if not source.is_file():
+                errors.append({"key": record["key"], "error": "图片文件不存在"})
+                continue
+            target_name = unique_flat_filename(record["name"], used_names, destination)
+            target = destination / target_name
+            try:
+                shutil.copy2(source, target)
+                copied.append(target_name)
+            except OSError as error:
+                errors.append({"key": record["key"], "error": str(error)})
+    if not copied and errors:
+        raise OSError(errors[0]["error"])
+    return {
+        "copied": len(copied),
+        "failed": len(errors),
+        "missing": missing,
+        "destination": str(destination),
+        "files": copied,
+        "errors": errors[:50],
+    }
+
+
+def package_records_as_zip(
+    keys_value: Any,
+    destination_value: Any,
+    archive_name_value: Any = "",
+) -> dict[str, Any]:
+    records, missing = records_for_export(keys_value)
+    destination = normalized_destination_directory(destination_value)
+    requested_name = Path(str(archive_name_value or "").strip()).name
+    if not requested_name:
+        requested_name = f"Codex图片-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"
+    elif not requested_name.casefold().endswith(".zip"):
+        requested_name += ".zip"
+
+    available: list[tuple[dict[str, Any], Path]] = []
+    errors: list[dict[str, str]] = []
+    for record in records:
+        source = absolute_for_record(record)
+        if source.is_file():
+            available.append((record, source))
+        else:
+            errors.append({"key": record["key"], "error": "图片文件不存在"})
+    if not available:
+        raise FileNotFoundError("选择的图片文件已不存在")
+
+    with EXPORT_LOCK:
+        archive_name = unique_flat_filename(requested_name, set(), destination)
+        archive_path = destination / archive_name
+        temporary = destination / f".{archive_name}.{uuid.uuid4().hex}.tmp"
+        entry_names: set[str] = set()
+        try:
+            with zipfile.ZipFile(
+                temporary,
+                mode="w",
+                # PNG/JPEG/WEBP 等图片本身已经压缩。再次 Deflate 会让大批量
+                # 打包长时间占用 CPU，却几乎不会缩小体积；这里只做快速归档。
+                compression=zipfile.ZIP_STORED,
+                allowZip64=True,
+            ) as archive:
+                for record, source in available:
+                    entry_name = unique_flat_filename(record["name"], entry_names)
+                    archive.write(source, arcname=entry_name)
+            temporary.replace(archive_path)
+        except (OSError, zipfile.BadZipFile):
+            temporary.unlink(missing_ok=True)
+            raise
+
+    return {
+        "packaged": len(available),
+        "failed": len(errors),
+        "missing": missing,
+        "destination": str(destination),
+        "archiveName": archive_name,
+        "archivePath": str(archive_path),
+        "archiveBytes": archive_path.stat().st_size,
+        "archiveSizeLabel": display_size(archive_path.stat().st_size),
+        "compression": "stored",
+        "errors": errors[:50],
+    }
+
+
+def is_codex_video_frame(record: dict[str, Any]) -> bool:
+    return "视频帧" in record.get("dimensions", {}).get("type", [])
+
+
+def clean_codex_video_frames(remove: bool = True) -> dict[str, Any]:
+    with VIDEO_FRAME_CLEANUP_LOCK:
+        with INDEX_LOCK:
+            candidates = [record for record in INDEX if is_codex_video_frame(record)]
+        candidate_bytes = sum(record["bytes"] for record in candidates)
+        removed: list[dict[str, str]] = []
+        errors: list[dict[str, str]] = []
+        if remove:
+            for record in candidates:
+                try:
+                    entry = move_to_trash(
+                        record["key"],
+                        refresh_info=False,
+                        persist_changes=False,
+                    )
+                    removed.append({"key": record["key"], "trashId": entry["id"]})
+                    if len(removed) % 1000 == 0:
+                        persist_trash()
+                        persist_favorites()
+                except (FileNotFoundError, OSError) as error:
+                    errors.append({"key": record["key"], "error": str(error)})
+            if removed:
+                persist_trash()
+                persist_favorites()
+                rebuild_scan_aggregates()
+        return {
+            "dryRun": not remove,
+            "candidates": len(candidates),
+            "candidateBytes": candidate_bytes,
+            "candidateSizeLabel": display_size(candidate_bytes),
+            "removed": len(removed),
+            "failed": len(errors),
+            "errors": errors[:50],
+            "samples": [record["path"] for record in candidates[:12]],
+        }
+
+
+def file_digest(path: Path) -> bytes:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.digest()
+
+
+def deduplicate_exact(remove: bool = True) -> dict[str, Any]:
+    with DEDUPE_LOCK:
+        with INDEX_LOCK:
+            records = list(INDEX)
+        with STATE_LOCK:
+            favorites = set(FAVORITES)
+            custom_tags = {key: list(tags) for key, tags in CUSTOM_TAGS.items()}
+
+        records_by_size: dict[int, list[dict[str, Any]]] = {}
+        for record in records:
+            records_by_size.setdefault(record["bytes"], []).append(record)
+
+        records_by_digest: dict[tuple[int, bytes], list[dict[str, Any]]] = {}
+        hashed = 0
+        unreadable = 0
+        for byte_count, candidates in records_by_size.items():
+            if len(candidates) < 2:
+                continue
+            for record in candidates:
+                try:
+                    digest = file_digest(absolute_for_record(record))
+                except OSError:
+                    unreadable += 1
+                    continue
+                records_by_digest.setdefault((byte_count, digest), []).append(record)
+                hashed += 1
+
+        duplicate_groups = [
+            group for group in records_by_digest.values() if len(group) > 1
+        ]
+
+        def retention_score(record: dict[str, Any]) -> tuple[Any, ...]:
+            return (
+                record["key"] in favorites,
+                bool(record.get("hasPrompt")),
+                bool(custom_tags.get(record["key"])),
+                len(custom_tags.get(record["key"], [])),
+                record.get("mtime", 0),
+                -len(record.get("path", "")),
+            )
+
+        duplicate_groups.sort(
+            key=lambda group: (len(group) - 1) * group[0]["bytes"],
+            reverse=True,
+        )
+        removals: list[dict[str, Any]] = []
+        samples: list[dict[str, Any]] = []
+        for group in duplicate_groups:
+            ordered = sorted(group, key=retention_score, reverse=True)
+            winner, losers = ordered[0], ordered[1:]
+            removals.extend(losers)
+            if len(samples) < 12:
+                samples.append(
+                    {
+                        "kept": winner["path"],
+                        "keptFavorite": winner["key"] in favorites,
+                        "keptPrompt": bool(winner.get("hasPrompt")),
+                        "removed": [record["path"] for record in losers[:5]],
+                        "count": len(losers),
+                        "sizeLabel": winner["sizeLabel"],
+                    }
+                )
+
+        removed: list[dict[str, str]] = []
+        errors: list[dict[str, str]] = []
+        if remove:
+            for record in removals:
+                try:
+                    entry = move_to_trash(
+                        record["key"],
+                        refresh_info=False,
+                        persist_changes=False,
+                    )
+                    removed.append({"key": record["key"], "trashId": entry["id"]})
+                    if len(removed) % 1000 == 0:
+                        persist_trash()
+                        persist_favorites()
+                except (FileNotFoundError, OSError) as error:
+                    errors.append({"key": record["key"], "error": str(error)})
+            if removed:
+                persist_trash()
+                persist_favorites()
+                rebuild_scan_aggregates()
+
+        duplicate_bytes = sum(record["bytes"] for record in removals)
+        return {
+            "dryRun": not remove,
+            "groups": len(duplicate_groups),
+            "candidatesHashed": hashed,
+            "duplicates": len(removals),
+            "duplicateBytes": duplicate_bytes,
+            "duplicateSizeLabel": display_size(duplicate_bytes),
+            "removed": len(removed),
+            "failed": len(errors),
+            "unreadable": unreadable,
+            "errors": errors[:50],
+            "samples": samples,
+        }
 
 
 def unique_restore_target(original: Path) -> Path:
@@ -1112,14 +1839,15 @@ def restore_from_trash(item_id: str) -> str:
     return str(target)
 
 
-def permanently_delete_trash(item_id: str) -> None:
+def permanently_delete_trash(item_id: str, persist_changes: bool = True) -> None:
     entry = trash_entry_by_id(item_id)
     if not entry:
         raise FileNotFoundError("回收站记录不存在")
     shutil.rmtree(safe_trash_item_root(item_id), ignore_errors=True)
     with STATE_LOCK:
         TRASH_ITEMS[:] = [item for item in TRASH_ITEMS if item.get("id") != item_id]
-        persist_trash()
+        if persist_changes:
+            persist_trash()
 
 
 def serialize_trash() -> list[dict[str, Any]]:
@@ -1142,6 +1870,22 @@ def serialize_trash() -> list[dict[str, Any]]:
             }
         )
     return result
+
+
+def query_trash(params: dict[str, list[str]]) -> dict[str, Any]:
+    try:
+        offset = max(0, int(params.get("offset", ["0"])[0]))
+        limit = min(120, max(1, int(params.get("limit", ["60"])[0])))
+    except ValueError:
+        offset, limit = 0, 60
+    items = serialize_trash()
+    return {
+        "ok": True,
+        "items": items[offset : offset + limit],
+        "offset": offset,
+        "limit": limit,
+        "total": len(items),
+    }
 
 
 class LocalGalleryServer(ThreadingHTTPServer):
@@ -1327,7 +2071,7 @@ class GalleryHandler(BaseHTTPRequestHandler):
             self.send_json({"ok": True, "item": detailed_record(record)})
             return
         if route == "/api/trash":
-            self.send_json({"ok": True, "items": serialize_trash()})
+            self.send_json(query_trash(params))
             return
         if route == "/api/thumb":
             self.handle_thumbnail(params)
@@ -1371,11 +2115,15 @@ class GalleryHandler(BaseHTTPRequestHandler):
             if route == "/api/paths/pick":
                 if not shutil.which("osascript"):
                     raise OSError("当前系统不支持原生文件夹选择器")
+                prompt = {
+                    "save": "选择批量保存图片的目标目录",
+                    "zip": "选择 ZIP 压缩包的目标目录",
+                }.get(str(body.get("purpose", "")), "选择要扫描的图片目录")
                 result = subprocess.run(
                     [
                         "osascript",
                         "-e",
-                        'POSIX path of (choose folder with prompt "选择要扫描的图片目录")',
+                        f'POSIX path of (choose folder with prompt "{prompt}")',
                     ],
                     capture_output=True,
                     text=True,
@@ -1450,9 +2198,29 @@ class GalleryHandler(BaseHTTPRequestHandler):
                 changed = delete_custom_tag(body.get("tag"))
                 self.send_json({"ok": True, "changed": changed, "items": custom_tag_summary()})
                 return
+            if route == "/api/export/copy":
+                result = copy_records_to_directory(body.get("keys"), body.get("destination"))
+                self.send_json({"ok": True, **result})
+                return
+            if route == "/api/export/zip":
+                result = package_records_as_zip(
+                    body.get("keys"),
+                    body.get("destination"),
+                    body.get("archiveName"),
+                )
+                self.send_json({"ok": True, **result})
+                return
             if route == "/api/rescan":
                 info = scan_library()
                 self.send_json({"ok": True, "scan": info})
+                return
+            if route == "/api/deduplicate":
+                result = deduplicate_exact(remove=not bool(body.get("dryRun", False)))
+                self.send_json({"ok": True, **result})
+                return
+            if route == "/api/video-frames/cleanup":
+                result = clean_codex_video_frames(remove=not bool(body.get("dryRun", False)))
+                self.send_json({"ok": True, **result})
                 return
             if route == "/api/delete":
                 entry = move_to_trash(str(body.get("key") or body.get("path", "")))
@@ -1473,9 +2241,19 @@ class GalleryHandler(BaseHTTPRequestHandler):
             if route == "/api/trash/empty":
                 with STATE_LOCK:
                     item_ids = [str(item.get("id")) for item in TRASH_ITEMS]
+                deleted = 0
+                failed = 0
                 for item_id in item_ids:
-                    permanently_delete_trash(item_id)
-                self.send_json({"ok": True, "deleted": len(item_ids)})
+                    try:
+                        permanently_delete_trash(item_id, persist_changes=False)
+                        deleted += 1
+                        if deleted % 1000 == 0:
+                            persist_trash()
+                    except (FileNotFoundError, OSError, ValueError):
+                        failed += 1
+                if deleted:
+                    persist_trash()
+                self.send_json({"ok": True, "deleted": deleted, "failed": failed})
                 return
             if route == "/api/reveal":
                 record_key = str(body.get("key") or body.get("path", ""))
@@ -1603,19 +2381,15 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     load_persistent_state()
-    print(f"正在扫描 {len(configured_paths())} 个目录：")
-    for item in configured_paths():
-        marker = "（默认）" if item["id"] == DEFAULT_PATH_ID else ""
-        print(f"  {item['path']}{marker}")
-    scan = scan_library()
-    print(
-        f"扫描完成：{scan['total']} 张图片，{scan['totalSizeLabel']}，"
-        f"{len(scan['categories'])} 个分类"
-    )
     server = LocalGalleryServer((args.host, args.port), GalleryHandler)
     server.allow_network = args.allow_network
     url = f"http://{args.host}:{args.port}"
     print(f"Codex 图库已启动：{url}")
+    print(f"正在后台扫描 {len(configured_paths())} 个目录：")
+    for item in configured_paths():
+        marker = "（默认）" if item["id"] == DEFAULT_PATH_ID else ""
+        print(f"  {item['path']}{marker}")
+    start_scan_in_background()
     print("按 Control-C 停止服务")
     if args.open:
         threading.Timer(0.7, lambda: webbrowser.open(url)).start()

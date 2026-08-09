@@ -18,11 +18,17 @@ const elements = {
   clearCategory: $("#clearCategory"),
   search: $("#searchInput"),
   searchShortcut: $(".search-wrap kbd"),
+  timeline: $("#timelineButton"),
   promptFilter: $("#promptFilter"),
   sort: $("#sortSelect"),
   density: $("#densitySelect"),
   theme: $("#themeButton"),
   rescan: $("#rescanButton"),
+  deduplicate: $("#deduplicateButton"),
+  cleanVideoFrames: $("#cleanVideoFramesButton"),
+  facetPanel: $("#facetPanel"),
+  facetControls: $("#facetControls"),
+  clearFacets: $("#clearFacetsButton"),
   rootPath: $("#rootPath"),
   pathSettingsButton: $("#pathSettingsButton"),
   pathSettingsDialog: $("#pathSettingsDialog"),
@@ -57,6 +63,8 @@ const elements = {
   batchBar: $("#batchBar"),
   selectAllVisible: $("#selectAllVisible"),
   selectedCount: $("#selectedCount"),
+  batchSaveButton: $("#batchSaveButton"),
+  batchZipButton: $("#batchZipButton"),
   batchTagButton: $("#batchTagButton"),
   batchDeleteButton: $("#batchDeleteButton"),
   clearSelectionButton: $("#clearSelectionButton"),
@@ -66,6 +74,17 @@ const elements = {
   batchTagInput: $("#batchTagInput"),
   cancelBatchTag: $("#cancelBatchTag"),
   saveBatchTags: $("#saveBatchTags"),
+  batchExportDialog: $("#batchExportDialog"),
+  batchExportForm: $("#batchExportForm"),
+  batchExportTitle: $("#batchExportTitle"),
+  batchExportSummary: $("#batchExportSummary"),
+  batchExportPath: $("#batchExportPath"),
+  batchExportStatus: $("#batchExportStatus"),
+  batchExportStatusTitle: $("#batchExportStatusTitle"),
+  batchExportStatusText: $("#batchExportStatusText"),
+  pickBatchExportPath: $("#pickBatchExportPath"),
+  cancelBatchExport: $("#cancelBatchExport"),
+  runBatchExport: $("#runBatchExport"),
   sentinel: $("#loadMoreSentinel"),
   preview: $("#previewDialog"),
   previewStage: $("#previewStage"),
@@ -80,6 +99,7 @@ const elements = {
   detailSize: $("#detailSize"),
   detailDate: $("#detailDate"),
   detailTags: $("#detailTags"),
+  detailAutoTags: $("#detailAutoTags"),
   editTags: $("#editTagsButton"),
   tagForm: $("#tagForm"),
   tagInput: $("#tagInput"),
@@ -102,6 +122,8 @@ const state = {
   view: "all",
   items: [],
   categories: [],
+  facets: [],
+  facetFilters: new Map(),
   folderTree: [],
   folderRootId: "",
   folderPath: "",
@@ -120,8 +142,11 @@ const state = {
   query: "",
   category: "",
   promptOnly: false,
+  timelineMode: false,
   sort: "newest",
   loading: false,
+  scanning: false,
+  scanPollTimer: 0,
   exhausted: false,
   requestId: 0,
   previewItem: null,
@@ -134,6 +159,7 @@ const state = {
   panStartX: 0,
   panStartY: 0,
   managedTags: [],
+  batchExportMode: "copy",
 };
 
 function urlFor(endpoint, values) {
@@ -186,6 +212,9 @@ function formatDate(value, withTime = false) {
 }
 
 function toast(message, isError = false) {
+  const openDialogs = $$('dialog[open]');
+  const toastHost = openDialogs.at(-1) || document.body;
+  if (elements.toastRegion.parentElement !== toastHost) toastHost.append(elements.toastRegion);
   const node = document.createElement("div");
   node.className = `toast${isError ? " is-error" : ""}`;
   node.textContent = message;
@@ -215,11 +244,16 @@ function setLoading(isLoading, reset = false) {
 }
 
 function updateGlobalStats(payload) {
+  state.scanning = payload.scanning ?? false;
   state.libraryTotal = payload.libraryTotal ?? state.libraryTotal;
   state.favoriteCount = payload.favoriteCount ?? state.favoriteCount;
   state.trashCount = payload.trashCount ?? state.trashCount;
   state.totalSizeLabel = payload.totalSizeLabel ?? state.totalSizeLabel;
   state.categories = payload.categories ?? state.categories;
+  if (payload.facets) {
+    state.facets = payload.facets;
+    renderFacetControls();
+  }
   if (payload.folders) {
     for (const root of payload.folders) {
       if (!state.knownFolderRoots.has(root.id)) {
@@ -237,6 +271,51 @@ function updateGlobalStats(payload) {
   elements.librarySummary.textContent = `${state.libraryTotal.toLocaleString("zh-CN")} 张，${state.totalSizeLabel}，${pathCount} 个目录`;
   updateDefaultPathDisplay();
   renderFolders();
+}
+
+function facetValueLabel(identifier, value) {
+  if (identifier === "time" && /^\d{4}-\d{2}$/.test(value)) {
+    const [year, month] = value.split("-");
+    return `${year}年${Number(month)}月`;
+  }
+  return value;
+}
+
+function renderFacetControls() {
+  elements.facetControls.replaceChildren();
+  const fragment = document.createDocumentFragment();
+  for (const facet of state.facets) {
+    if (!facet.values?.length) continue;
+    const label = document.createElement("label");
+    label.className = "facet-control";
+    const title = document.createElement("span");
+    title.textContent = facet.label;
+    const select = document.createElement("select");
+    select.dataset.facet = facet.id;
+    select.setAttribute("aria-label", `按${facet.label}筛选`);
+    const empty = document.createElement("option");
+    empty.value = "";
+    empty.textContent = `全部${facet.label}`;
+    select.append(empty);
+    for (const item of facet.values) {
+      const option = document.createElement("option");
+      option.value = item.value;
+      option.textContent = `${facetValueLabel(facet.id, item.value)} · ${item.count.toLocaleString("zh-CN")}`;
+      select.append(option);
+    }
+    select.value = state.facetFilters.get(facet.id) || "";
+    select.addEventListener("change", () => {
+      if (select.value) state.facetFilters.set(facet.id, select.value);
+      else state.facetFilters.delete(facet.id);
+      renderFacetControls();
+      renderActiveFilters();
+      loadImages(true);
+    });
+    label.append(title, select);
+    fragment.append(label);
+  }
+  elements.facetControls.append(fragment);
+  elements.clearFacets.hidden = state.facetFilters.size === 0;
 }
 
 function updateDefaultPathDisplay() {
@@ -511,6 +590,14 @@ function renderActiveFilters() {
   if (state.folderRootId) filters.push({ key: "folder", label: `文件夹：${state.folderLabel}` });
   if (state.query) filters.push({ key: "query", label: `搜索：${state.query}` });
   if (state.promptOnly) filters.push({ key: "prompt", label: "有提示词" });
+  for (const [identifier, value] of state.facetFilters) {
+    const facet = state.facets.find((item) => item.id === identifier);
+    filters.push({
+      key: `facet:${identifier}`,
+      facet: identifier,
+      label: `${facet?.label || identifier}：${facetValueLabel(identifier, value)}`,
+    });
+  }
   elements.activeFilters.replaceChildren();
   for (const filter of filters) {
     const token = document.createElement("span");
@@ -535,6 +622,10 @@ function renderActiveFilters() {
         state.promptOnly = false;
         elements.promptFilter.setAttribute("aria-pressed", "false");
       }
+      if (filter.facet) {
+        state.facetFilters.delete(filter.facet);
+        renderFacetControls();
+      }
       loadImages(true);
     });
     token.append(label, close);
@@ -545,14 +636,16 @@ function renderActiveFilters() {
 
 function updateViewHeading() {
   const titles = {
-    all: state.folderLabel || "全部图片",
+    all: state.timelineMode ? "图片时间线" : state.folderLabel || "全部图片",
     favorites: "我的收藏",
     trash: "回收站",
   };
   elements.viewTitle.textContent = titles[state.view];
   elements.emptyTrash.hidden = state.view !== "trash" || state.items.length === 0;
   elements.promptFilter.disabled = state.view === "trash";
+  elements.timeline.disabled = state.view === "trash";
   elements.sort.disabled = state.view === "trash";
+  elements.facetPanel.hidden = state.view === "trash";
   $$(".nav-button").forEach((button) => {
     button.classList.toggle("is-active", button.dataset.view === state.view);
   });
@@ -642,6 +735,8 @@ function renderBatchBar() {
   const selectableCount = availableKeys.size;
   elements.batchBar.hidden = state.view === "trash" || selectableCount === 0;
   elements.selectedCount.textContent = `已选 ${count.toLocaleString("zh-CN")} 张`;
+  elements.batchSaveButton.disabled = count === 0;
+  elements.batchZipButton.disabled = count === 0;
   elements.batchTagButton.disabled = count === 0;
   elements.batchDeleteButton.disabled = count === 0;
   elements.clearSelectionButton.disabled = count === 0;
@@ -747,7 +842,7 @@ function createImageCard(item) {
   meta.append(category, right);
   const tags = document.createElement("div");
   tags.className = "card-tags";
-  renderCardTags(tags, item.tags || []);
+  renderCardTags(tags, [...new Set([...(item.tags || []), ...(item.autoTags || [])])]);
   body.append(name, tags, meta);
   card.append(body);
 
@@ -811,7 +906,24 @@ function createTrashCard(item) {
 function renderPage(items, reset) {
   if (reset) elements.gallery.replaceChildren();
   const fragment = document.createDocumentFragment();
+  const existingHeadings = $$(".timeline-heading", elements.gallery);
+  let previousMonth = existingHeadings.at(-1)?.dataset.month || "";
   for (const item of items) {
+    if (state.timelineMode && state.view !== "trash") {
+      const month = item.timelineMonth || "unknown";
+      if (month !== previousMonth) {
+        const heading = document.createElement("div");
+        heading.className = "timeline-heading";
+        heading.dataset.month = month;
+        heading.innerHTML = `<strong></strong><span></span>`;
+        heading.querySelector("strong").textContent = month === "unknown"
+          ? "时间未知"
+          : facetValueLabel("time", month);
+        heading.querySelector("span").textContent = "按图片创建或修改时间排列";
+        fragment.append(heading);
+        previousMonth = month;
+      }
+    }
     fragment.append(state.view === "trash" ? createTrashCard(item) : createImageCard(item));
   }
   elements.gallery.append(fragment);
@@ -849,9 +961,22 @@ async function loadImages(reset = false) {
     hasPrompt: state.promptOnly ? "1" : "0",
     sort: state.sort,
   });
+  for (const [identifier, value] of state.facetFilters) {
+    params.append("facet", `${identifier}:${value}`);
+  }
   try {
     const payload = await api(`/api/images?${params.toString()}`);
     if (requestId !== state.requestId) return;
+    if (payload.scanError && !payload.scannedAt) {
+      throw new Error(`扫描图库失败：${payload.scanError}`);
+    }
+    if (payload.scanning && !payload.scannedAt) {
+      updateGlobalStats(payload);
+      elements.resultSummary.textContent = "网页已启动，正在后台扫描图片…";
+      window.clearTimeout(state.scanPollTimer);
+      state.scanPollTimer = window.setTimeout(() => loadImages(true), 750);
+      return;
+    }
     state.total = payload.total;
     state.offset = (reset ? 0 : state.offset) + payload.items.length;
     state.exhausted = state.offset >= payload.total || payload.items.length === 0;
@@ -867,29 +992,40 @@ async function loadImages(reset = false) {
     elements.errorText.textContent = error.message;
   } finally {
     if (requestId === state.requestId) {
-      setLoading(false);
-      showEmptyIfNeeded();
+      setLoading(state.scanning);
+      if (!state.scanning) showEmptyIfNeeded();
       updateViewHeading();
     }
   }
 }
 
 async function loadTrash(reset = true) {
-  if (state.loading && !reset) return;
+  if ((state.loading && !reset) || (!reset && state.exhausted)) return;
   const requestId = ++state.requestId;
+  if (reset) {
+    state.offset = 0;
+    state.exhausted = false;
+    state.items = [];
+  }
   state.selectedKeys.clear();
   renderBatchBar();
   setLoading(true, reset);
   elements.empty.hidden = true;
   elements.error.hidden = true;
   try {
-    const payload = await api("/api/trash");
+    const params = new URLSearchParams({
+      offset: String(reset ? 0 : state.offset),
+      limit: String(state.limit),
+    });
+    const payload = await api(`/api/trash?${params.toString()}`);
     if (requestId !== state.requestId || state.view !== "trash") return;
-    state.items = payload.items;
-    state.total = payload.items.length;
-    state.trashCount = payload.items.length;
+    state.total = payload.total;
+    state.offset = (reset ? 0 : state.offset) + payload.items.length;
+    state.exhausted = state.offset >= payload.total || payload.items.length === 0;
+    state.items = reset ? payload.items : [...state.items, ...payload.items];
+    state.trashCount = payload.total;
     elements.trashCount.textContent = state.trashCount.toLocaleString("zh-CN");
-    renderPage(payload.items, true);
+    renderPage(payload.items, reset);
     updateResultSummary();
   } catch (error) {
     if (requestId !== state.requestId) return;
@@ -987,6 +1123,43 @@ function renderDetailTags(item = state.previewItem) {
     }
   }
   elements.editTags.textContent = tags.length ? "修改标签" : "添加标签";
+}
+
+function renderAutoDimensions(item = state.previewItem) {
+  elements.detailAutoTags.replaceChildren();
+  const dimensions = item?.dimensions || {};
+  const entries = Object.entries(dimensions).filter(([, values]) => values?.length);
+  if (!entries.length) {
+    const empty = document.createElement("p");
+    empty.className = "tag-empty";
+    empty.textContent = "暂未识别出明确维度。";
+    elements.detailAutoTags.append(empty);
+    return;
+  }
+  for (const [identifier, values] of entries) {
+    const facet = state.facets.find((item) => item.id === identifier);
+    const row = document.createElement("div");
+    row.className = "auto-dimension-row";
+    const label = document.createElement("strong");
+    label.textContent = facet?.label || identifier;
+    const chips = document.createElement("div");
+    for (const value of values) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.textContent = facetValueLabel(identifier, value);
+      chip.addEventListener("click", () => {
+        state.facetFilters.set(identifier, value);
+        renderFacetControls();
+        renderActiveFilters();
+        elements.preview.close();
+        if (state.view === "trash") switchView("all");
+        else loadImages(true);
+      });
+      chips.append(chip);
+    }
+    row.append(label, chips);
+    elements.detailAutoTags.append(row);
+  }
 }
 
 function showTagEditor() {
@@ -1222,11 +1395,12 @@ async function openPreview(item) {
   elements.detailCategory.textContent = folderDisplay(item);
   elements.detailSize.textContent = item.sizeLabel;
   elements.detailDate.textContent = formatDate(item.modifiedAt, true);
-  elements.detailDimensions.textContent = "读取中";
+  elements.detailDimensions.textContent = item.width && item.height ? `${item.width} × ${item.height}` : "读取中";
   elements.detailPrompt.textContent = "正在读取提示词";
   elements.detailPath.textContent = `${item.rootLabel}: ${item.path}`;
   renderPreviewFavorite();
   renderDetailTags(item);
+  renderAutoDimensions(item);
   renderPreviewNavigation();
   if (!elements.preview.open) elements.preview.showModal();
 
@@ -1239,11 +1413,13 @@ async function openPreview(item) {
     elements.detailCategory.textContent = folderDisplay(detail);
     elements.detailSize.textContent = detail.sizeLabel;
     elements.detailDate.textContent = formatDate(detail.modifiedAt, true);
+    elements.detailDimensions.textContent = detail.width && detail.height ? `${detail.width} × ${detail.height}` : "读取中";
     elements.detailPrompt.textContent = detail.prompt || "这张图片没有找到提示词侧车记录。";
     elements.copyPrompt.disabled = !detail.prompt;
     elements.detailPath.textContent = detail.absolutePath || `${detail.rootLabel}: ${detail.path}`;
     renderPreviewFavorite();
     renderDetailTags(detail);
+    renderAutoDimensions(detail);
     elements.previewImage.alt = detail.stem;
     elements.previewImage.src = mediaUrl(detail);
   } catch (error) {
@@ -1316,6 +1492,134 @@ function selectedKeyChunks() {
     chunks.push(keys.slice(index, index + 1000));
   }
   return chunks;
+}
+
+
+function setBatchExportStatus(kind, title = "", text = "") {
+  elements.batchExportStatus.hidden = !kind;
+  elements.batchExportStatus.className = `batch-export-status${kind ? ` is-${kind}` : ""}`;
+  elements.batchExportStatusTitle.textContent = title;
+  elements.batchExportStatusText.textContent = text;
+}
+
+
+function openBatchExportDialog(mode) {
+  const count = state.selectedKeys.size;
+  if (!count) return;
+  if (mode === "zip" && count > 1000) {
+    toast("单个 ZIP 最多打包 1000 张图片，请减少选择数量", true);
+    return;
+  }
+  state.batchExportMode = mode;
+  const isZip = mode === "zip";
+  elements.batchExportTitle.textContent = isZip ? "打包所选图片" : "批量保存图片";
+  elements.batchExportSummary.textContent = isZip
+    ? `把已选的 ${count.toLocaleString("zh-CN")} 张图片打包成一个 ZIP，保存到目标目录。`
+    : `把已选的 ${count.toLocaleString("zh-CN")} 张图片复制到目标目录。`;
+  elements.runBatchExport.textContent = isZip ? "开始打包" : "开始保存";
+  elements.cancelBatchExport.textContent = "取消";
+  setBatchExportStatus("");
+  elements.batchExportPath.value = localStorage.getItem("codex-gallery-export-path") || "";
+  elements.batchExportDialog.showModal();
+  window.setTimeout(() => elements.batchExportPath.focus(), 0);
+}
+
+async function pickBatchExportDirectory() {
+  const original = elements.pickBatchExportPath.textContent;
+  elements.pickBatchExportPath.disabled = true;
+  elements.pickBatchExportPath.textContent = "等待选择";
+  try {
+    const purpose = state.batchExportMode === "zip" ? "zip" : "save";
+    const payload = await api("/api/paths/pick", {
+      method: "POST",
+      body: JSON.stringify({ purpose }),
+    });
+    if (!payload.cancelled && payload.path) elements.batchExportPath.value = payload.path;
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    elements.pickBatchExportPath.disabled = false;
+    elements.pickBatchExportPath.textContent = original;
+  }
+}
+
+async function runBatchExport(event) {
+  event.preventDefault();
+  const destination = elements.batchExportPath.value.trim();
+  if (!destination || !state.selectedKeys.size) return;
+  const isZip = state.batchExportMode === "zip";
+  if (isZip && state.selectedKeys.size > 1000) {
+    toast("单个 ZIP 最多打包 1000 张图片，请减少选择数量", true);
+    return;
+  }
+  const original = elements.runBatchExport.textContent;
+  elements.runBatchExport.disabled = true;
+  elements.cancelBatchExport.disabled = true;
+  elements.batchExportPath.disabled = true;
+  elements.pickBatchExportPath.disabled = true;
+  elements.runBatchExport.textContent = isZip ? "正在打包" : "正在保存";
+  setBatchExportStatus(
+    "working",
+    isZip ? "正在创建 ZIP 文件" : "正在复制图片",
+    isZip
+      ? `正在把 ${state.selectedKeys.size.toLocaleString("zh-CN")} 张图片写入压缩包，大图较多时请稍候。`
+      : `正在把 ${state.selectedKeys.size.toLocaleString("zh-CN")} 张图片复制到目标目录。`,
+  );
+  let succeeded = false;
+  try {
+    await new Promise((resolve) => window.requestAnimationFrame(() => resolve()));
+    localStorage.setItem("codex-gallery-export-path", destination);
+    if (isZip) {
+      const payload = await api("/api/export/zip", {
+        method: "POST",
+        body: JSON.stringify({ keys: [...state.selectedKeys], destination }),
+      });
+      const skipped = payload.failed + payload.missing;
+      setBatchExportStatus(
+        "success",
+        skipped ? `打包完成，${skipped.toLocaleString("zh-CN")} 张未包含` : "ZIP 打包完成",
+        `${payload.archivePath}\n共 ${payload.packaged.toLocaleString("zh-CN")} 张图片，${payload.archiveSizeLabel}`,
+      );
+      succeeded = true;
+      return;
+    }
+
+    let copied = 0;
+    let failed = 0;
+    let missing = 0;
+    for (const keys of selectedKeyChunks()) {
+      const payload = await api("/api/export/copy", {
+        method: "POST",
+        body: JSON.stringify({ keys, destination }),
+      });
+      copied += payload.copied;
+      failed += payload.failed;
+      missing += payload.missing;
+    }
+    const skipped = failed + missing;
+    setBatchExportStatus(
+      "success",
+      skipped ? `保存完成，${skipped.toLocaleString("zh-CN")} 张未成功` : "批量保存完成",
+      `${destination}\n已保存 ${copied.toLocaleString("zh-CN")} 张图片`,
+    );
+    succeeded = true;
+  } catch (error) {
+    setBatchExportStatus(
+      "error",
+      isZip ? "ZIP 打包失败" : "批量保存失败",
+      error.message || "未知错误",
+    );
+    toast(error.message, true);
+  } finally {
+    elements.runBatchExport.disabled = false;
+    elements.cancelBatchExport.disabled = false;
+    elements.batchExportPath.disabled = false;
+    elements.pickBatchExportPath.disabled = false;
+    elements.cancelBatchExport.textContent = succeeded ? "关闭" : "取消";
+    elements.runBatchExport.textContent = succeeded
+      ? (isZip ? "再次打包" : "再次保存")
+      : original;
+  }
 }
 
 function openBatchTagDialog() {
@@ -1488,6 +1792,76 @@ async function revealCurrent() {
   }
 }
 
+async function deduplicateLibrary() {
+  const confirmed = await askConfirm({
+    title: "清理严格重复图片？",
+    text: "只处理文件内容完全一致的图片，并移到可恢复的回收站。优先保留已收藏图片，其次保留有提示词和自定义标签的图片。相似但不完全相同的图片不会删除。",
+    actionLabel: "开始安全清理",
+  });
+  if (!confirmed) return;
+  const original = elements.deduplicate.textContent;
+  elements.deduplicate.disabled = true;
+  elements.deduplicate.textContent = "正在比对并清理";
+  try {
+    const payload = await api("/api/deduplicate", {
+      method: "POST",
+      body: JSON.stringify({ dryRun: false }),
+    });
+    await loadImages(true);
+    toast(
+      payload.removed
+        ? `已将 ${payload.removed.toLocaleString("zh-CN")} 张严格重复图片移到回收站，释放候选空间 ${payload.duplicateSizeLabel}`
+        : "没有发现需要清理的严格重复图片",
+      payload.failed > 0,
+    );
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    elements.deduplicate.disabled = false;
+    elements.deduplicate.textContent = original;
+  }
+}
+
+async function cleanCodexVideoFrames() {
+  const original = elements.cleanVideoFrames.textContent;
+  elements.cleanVideoFrames.disabled = true;
+  elements.cleanVideoFrames.textContent = "正在检查视频帧";
+  try {
+    const preview = await api("/api/video-frames/cleanup", {
+      method: "POST",
+      body: JSON.stringify({ dryRun: true }),
+    });
+    if (!preview.candidates) {
+      toast("没有识别到 Codex 视频帧");
+      return;
+    }
+    const confirmed = await askConfirm({
+      title: `清理 ${preview.candidates.toLocaleString("zh-CN")} 张 Codex 视频帧？`,
+      text: `将释放候选空间 ${preview.candidateSizeLabel}。识别到的视频帧及其提示词侧车文件会移到图库回收站，可以恢复。`,
+      actionLabel: "移到回收站",
+    });
+    if (!confirmed) return;
+
+    elements.cleanVideoFrames.textContent = "正在清理视频帧";
+    const payload = await api("/api/video-frames/cleanup", {
+      method: "POST",
+      body: JSON.stringify({ dryRun: false }),
+    });
+    await loadImages(true);
+    toast(
+      payload.failed
+        ? `已清理 ${payload.removed.toLocaleString("zh-CN")} 张，${payload.failed.toLocaleString("zh-CN")} 张失败`
+        : `已将 ${payload.removed.toLocaleString("zh-CN")} 张 Codex 视频帧移到回收站`,
+      payload.failed > 0,
+    );
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    elements.cleanVideoFrames.disabled = false;
+    elements.cleanVideoFrames.textContent = original;
+  }
+}
+
 function resetFilters() {
   state.query = "";
   state.category = "";
@@ -1495,8 +1869,10 @@ function resetFilters() {
   state.folderPath = "";
   state.folderLabel = "";
   state.promptOnly = false;
+  state.facetFilters.clear();
   elements.search.value = "";
   elements.promptFilter.setAttribute("aria-pressed", "false");
+  renderFacetControls();
   if (state.view === "trash") switchView("all");
   else loadImages(true);
 }
@@ -1531,8 +1907,23 @@ elements.promptFilter.addEventListener("click", () => {
   loadImages(true);
 });
 
+elements.timeline.addEventListener("click", () => {
+  state.timelineMode = !state.timelineMode;
+  elements.timeline.setAttribute("aria-pressed", String(state.timelineMode));
+  if (state.timelineMode) {
+    state.sort = "newest";
+    elements.sort.value = "newest";
+  }
+  updateViewHeading();
+  loadImages(true);
+});
+
 elements.sort.addEventListener("change", () => {
   state.sort = elements.sort.value;
+  if (state.timelineMode && state.sort !== "newest") {
+    state.timelineMode = false;
+    elements.timeline.setAttribute("aria-pressed", "false");
+  }
   loadImages(true);
 });
 
@@ -1543,6 +1934,14 @@ elements.density.addEventListener("change", () => {
 });
 
 elements.theme.addEventListener("click", cycleTheme);
+elements.deduplicate.addEventListener("click", deduplicateLibrary);
+elements.cleanVideoFrames.addEventListener("click", cleanCodexVideoFrames);
+elements.clearFacets.addEventListener("click", () => {
+  state.facetFilters.clear();
+  renderFacetControls();
+  renderActiveFilters();
+  loadImages(true);
+});
 elements.tagManagerButton.addEventListener("click", openTagManager);
 elements.closeTagManager.addEventListener("click", () => elements.tagManagerDialog.close());
 elements.tagManagerSearch.addEventListener("input", renderManagedTags);
@@ -1565,8 +1964,13 @@ elements.selectAllVisible.addEventListener("change", () => {
   selectAllVisible(elements.selectAllVisible.checked);
 });
 elements.clearSelectionButton.addEventListener("click", () => clearSelection());
+elements.batchSaveButton.addEventListener("click", () => openBatchExportDialog("copy"));
+elements.batchZipButton.addEventListener("click", () => openBatchExportDialog("zip"));
 elements.batchTagButton.addEventListener("click", openBatchTagDialog);
 elements.batchDeleteButton.addEventListener("click", deleteSelectedImages);
+elements.cancelBatchExport.addEventListener("click", () => elements.batchExportDialog.close());
+elements.pickBatchExportPath.addEventListener("click", pickBatchExportDirectory);
+elements.batchExportForm.addEventListener("submit", runBatchExport);
 elements.cancelBatchTag.addEventListener("click", () => elements.batchTagDialog.close());
 elements.batchTagForm.addEventListener("submit", saveBatchTags);
 elements.emptyTrash.addEventListener("click", emptyTrash);
@@ -1676,6 +2080,16 @@ elements.batchTagDialog.addEventListener("click", (event) => {
   if (event.target === elements.batchTagDialog) elements.batchTagDialog.close();
 });
 
+elements.batchExportDialog.addEventListener("click", (event) => {
+  if (event.target === elements.batchExportDialog && !elements.runBatchExport.disabled) {
+    elements.batchExportDialog.close();
+  }
+});
+
+elements.batchExportDialog.addEventListener("cancel", (event) => {
+  if (elements.runBatchExport.disabled) event.preventDefault();
+});
+
 document.addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
@@ -1692,7 +2106,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 const observer = new IntersectionObserver((entries) => {
-  if (entries.some((entry) => entry.isIntersecting) && state.view !== "trash") {
+  if (entries.some((entry) => entry.isIntersecting)) {
     loadImages(false);
   }
 }, { rootMargin: "600px 0px" });
@@ -1708,6 +2122,7 @@ async function initialize() {
     state.paths = config.paths || [];
     updateDefaultPathDisplay();
     elements.pickScanPath.hidden = !config.nativeFolderPicker;
+    elements.pickBatchExportPath.hidden = !config.nativeFolderPicker;
     elements.searchShortcut.textContent = config.platform === "darwin" ? "⌘ K" : "Ctrl K";
     elements.reveal.textContent = config.platform === "darwin"
       ? "在 Finder 中显示"

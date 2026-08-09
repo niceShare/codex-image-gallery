@@ -7,6 +7,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 
 import server as gallery
@@ -34,6 +35,7 @@ class GalleryTestCase(unittest.TestCase):
         gallery.STATE_FILE = self.state / "state.json"
         gallery.TRASH_FILE = self.state / "trash.json"
         gallery.PATHS_FILE = self.state / "paths.json"
+        gallery.ANALYSIS_FILE = self.state / "analysis.json"
         gallery.DEFAULT_LIBRARY_ROOT = self.library
 
         root_id = gallery.path_id_for(self.library)
@@ -45,15 +47,20 @@ class GalleryTestCase(unittest.TestCase):
         gallery.INDEX_BY_KEY.clear()
         gallery.FAVORITES.clear()
         gallery.CUSTOM_TAGS.clear()
+        gallery.IMAGE_ANALYSIS_CACHE.clear()
+        gallery.ANALYSIS_CACHE_DIRTY = False
         gallery.TRASH_ITEMS.clear()
         gallery.SCAN_INFO.update(
             {
                 "scannedAt": None,
+                "scanning": False,
+                "scanError": None,
                 "total": 0,
                 "totalBytes": 0,
                 "totalSizeLabel": "0 B",
                 "categories": [],
                 "folders": [],
+                "facets": [],
             }
         )
         gallery.ensure_state_dirs()
@@ -87,6 +94,68 @@ class GalleryTestCase(unittest.TestCase):
 
         category = gallery.query_images({"category": ["海报"], "limit": ["20"]})
         self.assertEqual(category["total"], 1)
+
+    def test_background_scan_reports_progress_and_populates_index(self) -> None:
+        self.create_image("后台/启动.png")
+
+        thread = gallery.start_scan_in_background()
+        self.assertIsNotNone(thread)
+        self.assertTrue(gallery.SCAN_INFO["scanning"])
+        thread.join(timeout=3)
+
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(gallery.SCAN_INFO["scanning"])
+        self.assertIsNone(gallery.SCAN_INFO["scanError"])
+        self.assertEqual(gallery.SCAN_INFO["total"], 1)
+
+    def test_scan_builds_multidimensional_tags_and_facets(self) -> None:
+        self.create_image(
+            "2026-08-01/赛博城/角色/赛博朋克女孩海报.png",
+            "夜晚城市里的女孩拿着长剑，电影感 3D 插画，冷色调",
+        )
+
+        result = gallery.scan_library()
+        record = gallery.INDEX[0]
+
+        self.assertIn("女性", record["dimensions"]["role"])
+        self.assertIn("城市", record["dimensions"]["scene"])
+        self.assertIn("剑", record["dimensions"]["prop"])
+        self.assertIn("赛博朋克", record["dimensions"]["style"])
+        self.assertIn("海报", record["dimensions"]["type"])
+        self.assertIn("冷色", record["dimensions"]["tone"])
+        self.assertEqual(record["dimensions"]["orientation"], ["方图"])
+        facet_ids = {item["id"] for item in result["facets"]}
+        self.assertTrue({"time", "role", "scene", "style", "orientation"} <= facet_ids)
+
+        filtered = gallery.query_images({"facet": ["style:赛博朋克", "role:女性"]})
+        self.assertEqual(filtered["total"], 1)
+
+    def test_exact_deduplication_prefers_favorite_then_prompt(self) -> None:
+        favorite = self.create_image("收藏优先/收藏.png")
+        duplicate_prompt = self.create_image("收藏优先/有提示词.png", "同一张图")
+        duplicate_plain = self.create_image("收藏优先/普通.png")
+        prompt_winner = self.create_image("提示优先/有提示词.png", "另一组重复图")
+        prompt_winner.write_bytes(PNG_BYTES + b"group-two")
+        prompt_loser = self.create_image("提示优先/普通.png")
+        prompt_loser.write_bytes(PNG_BYTES + b"group-two")
+        gallery.scan_library()
+        favorite_record = next(record for record in gallery.INDEX if record["name"] == favorite.name)
+        gallery.FAVORITES.add(favorite_record["key"])
+
+        result = gallery.deduplicate_exact(remove=True)
+
+        self.assertEqual(result["groups"], 2)
+        self.assertEqual(result["duplicates"], 3)
+        self.assertEqual(result["removed"], 3)
+        self.assertTrue(favorite.exists())
+        self.assertFalse(duplicate_prompt.exists())
+        self.assertFalse(duplicate_plain.exists())
+        self.assertTrue(prompt_winner.exists())
+        self.assertFalse(prompt_loser.exists())
+        self.assertEqual(len(gallery.TRASH_ITEMS), 3)
+        trash_page = gallery.query_trash({"offset": ["0"], "limit": ["2"]})
+        self.assertEqual(trash_page["total"], 3)
+        self.assertEqual(len(trash_page["items"]), 2)
 
     def test_custom_tags_can_be_renamed_and_deleted(self) -> None:
         self.create_image("人物/角色.png")
@@ -156,6 +225,68 @@ class GalleryTestCase(unittest.TestCase):
         self.assertEqual(len(gallery.TRASH_ITEMS), 2)
         self.assertEqual(gallery.SCAN_INFO["total"], 0)
         self.assertEqual(gallery.SCAN_INFO["folders"][0]["count"], 0)
+
+    def test_batch_copy_flattens_names_without_overwriting(self) -> None:
+        self.create_image("第一组/同名.png", "不应复制侧车")
+        self.create_image("第二组/同名.png")
+        gallery.scan_library()
+        destination = self.base / "saved"
+        destination.mkdir()
+        existing = destination / "同名.png"
+        existing.write_bytes(b"existing")
+
+        result = gallery.copy_records_to_directory(
+            [record["key"] for record in gallery.INDEX],
+            destination,
+        )
+
+        self.assertEqual(result["copied"], 2)
+        self.assertEqual(existing.read_bytes(), b"existing")
+        self.assertTrue((destination / "同名-2.png").exists())
+        self.assertTrue((destination / "同名-3.png").exists())
+        self.assertEqual(list(destination.glob("*.json")), [])
+
+    def test_batch_zip_is_flat_and_renames_duplicate_names(self) -> None:
+        self.create_image("第一组/同名.png", "不应打包侧车")
+        self.create_image("第二组/同名.png")
+        gallery.scan_library()
+        destination = self.base / "packages"
+        destination.mkdir()
+
+        result = gallery.package_records_as_zip(
+            [record["key"] for record in gallery.INDEX],
+            destination,
+            "精选图片",
+        )
+
+        archive_path = Path(result["archivePath"])
+        self.assertEqual(archive_path.name, "精选图片.zip")
+        with zipfile.ZipFile(archive_path) as archive:
+            self.assertEqual(archive.namelist(), ["同名.png", "同名-2.png"])
+            self.assertTrue(all("/" not in name for name in archive.namelist()))
+            self.assertTrue(all(not name.endswith(".json") for name in archive.namelist()))
+            self.assertTrue(
+                all(item.compress_type == zipfile.ZIP_STORED for item in archive.infolist())
+            )
+
+    def test_codex_video_frame_cleanup_moves_detected_frames_to_trash(self) -> None:
+        frame = self.create_image("临时文件/frame_0001.png", "视频内容分析")
+        frame_sidecar = Path(str(frame) + ".json")
+        regular = self.create_image("成品/海报.png")
+        gallery.scan_library()
+
+        preview = gallery.clean_codex_video_frames(remove=False)
+        self.assertEqual(preview["candidates"], 1)
+        self.assertEqual(preview["removed"], 0)
+        self.assertTrue(frame.exists())
+
+        result = gallery.clean_codex_video_frames(remove=True)
+        self.assertEqual(result["removed"], 1)
+        self.assertFalse(frame.exists())
+        self.assertFalse(frame_sidecar.exists())
+        self.assertTrue(regular.exists())
+        self.assertEqual(len(gallery.TRASH_ITEMS), 1)
+        self.assertEqual(gallery.SCAN_INFO["total"], 1)
 
     def test_delete_moves_image_and_sidecar_to_recoverable_trash(self) -> None:
         image = self.create_image("插画/雨夜.png", "雨夜中的人物")
@@ -232,6 +363,51 @@ class GalleryTestCase(unittest.TestCase):
             )
             with urllib.request.urlopen(valid, timeout=3) as response:
                 self.assertEqual(response.status, 200)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+
+    def test_http_export_and_video_cleanup_routes(self) -> None:
+        frame = self.create_image("临时文件/frame_0042.png")
+        gallery.scan_library()
+        key = gallery.INDEX[0]["key"]
+        destination = self.base / "http-output"
+        destination.mkdir()
+        server = gallery.LocalGalleryServer(("127.0.0.1", 0), gallery.GalleryHandler)
+        server.allow_network = False
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base_url = f"http://127.0.0.1:{server.server_port}"
+
+        def post(route: str, body: dict[str, object]) -> dict[str, object]:
+            request = urllib.request.Request(
+                f"{base_url}{route}",
+                data=json.dumps(body).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=3) as response:
+                return json.loads(response.read().decode("utf-8"))
+
+        try:
+            copied = post(
+                "/api/export/copy",
+                {"keys": [key], "destination": str(destination)},
+            )
+            self.assertEqual(copied["copied"], 1)
+            packaged = post(
+                "/api/export/zip",
+                {"keys": [key], "destination": str(destination)},
+            )
+            self.assertEqual(packaged["packaged"], 1)
+            self.assertTrue(Path(str(packaged["archivePath"])).exists())
+
+            preview = post("/api/video-frames/cleanup", {"dryRun": True})
+            self.assertEqual(preview["candidates"], 1)
+            cleaned = post("/api/video-frames/cleanup", {"dryRun": False})
+            self.assertEqual(cleaned["removed"], 1)
+            self.assertFalse(frame.exists())
         finally:
             server.shutdown()
             server.server_close()
