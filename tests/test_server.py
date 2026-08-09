@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import tempfile
 import threading
 import unittest
@@ -119,6 +120,25 @@ class GalleryTestCase(unittest.TestCase):
 
         self.assertEqual(result["total"], 1)
         self.assertEqual(gallery.INDEX[0]["path"], f"{gallery.APP_DIR.name}/项目成品.png")
+
+    def test_scan_works_when_directory_inodes_are_unreliable(self) -> None:
+        self.create_image("一级/二级/网盘图片.png")
+        original_stat = Path.stat
+
+        def unreliable_directory_stat(path: Path, *args: object, **kwargs: object):
+            result = original_stat(path, *args, **kwargs)
+            if not stat.S_ISDIR(result.st_mode):
+                return result
+            values = list(result)
+            values[1] = 0
+            values[2] = 0
+            return os.stat_result(values)
+
+        with mock.patch.object(Path, "stat", unreliable_directory_stat):
+            result = gallery.scan_library()
+
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(gallery.INDEX[0]["path"], "一级/二级/网盘图片.png")
 
     @unittest.skipUnless(hasattr(os, "symlink"), "当前平台不支持符号链接")
     def test_scan_follows_directory_symlink_without_recursing_forever(self) -> None:

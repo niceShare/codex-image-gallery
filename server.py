@@ -66,7 +66,7 @@ STATE_FILE = STATE_DIR / "state.json"
 TRASH_FILE = STATE_DIR / "trash.json"
 PATHS_FILE = STATE_DIR / "paths.json"
 ANALYSIS_FILE = STATE_DIR / "analysis.json"
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 
 IMAGE_EXTENSIONS = {
     ".avif",
@@ -860,8 +860,14 @@ def should_skip_scan_directory(path: Path) -> bool:
         return True
     try:
         return path.resolve(strict=False) == STATE_DIR
-    except OSError:
+    except (OSError, RuntimeError):
         return False
+
+
+def scan_directory_identity(path: Path) -> str:
+    """Return a cross-platform identity without relying on filesystem inode support."""
+    resolved = path.resolve(strict=False)
+    return os.path.normcase(os.path.normpath(str(resolved)))
 
 
 def display_size(byte_count: int) -> str:
@@ -1287,7 +1293,7 @@ def scan_library() -> dict[str, Any]:
                 if root_path == STATE_DIR:
                     append_scan_warning(root_warnings, "图库状态目录不会作为图片目录扫描")
                     continue
-                visited_directories: set[tuple[int, int]] = set()
+                visited_directories: set[str] = set()
                 unsupported_image_formats: dict[str, int] = {}
 
                 def handle_walk_error(error: OSError) -> None:
@@ -1300,15 +1306,14 @@ def scan_library() -> dict[str, Any]:
                 ):
                     base_path = Path(base)
                     try:
-                        base_stat = base_path.stat()
-                    except OSError as error:
+                        directory_identity = scan_directory_identity(base_path)
+                    except (OSError, RuntimeError) as error:
                         append_scan_warning(
                             root_warnings,
-                            scan_warning_message(root_path, error),
+                            f"{base_path.name or '.'}：目录链接无法解析（{error}）",
                         )
                         directory_names[:] = []
                         continue
-                    directory_identity = (base_stat.st_dev, base_stat.st_ino)
                     if directory_identity in visited_directories:
                         directory_names[:] = []
                         continue
