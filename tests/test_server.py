@@ -113,6 +113,55 @@ class GalleryTestCase(unittest.TestCase):
         self.assertIsNone(gallery.SCAN_INFO["scanError"])
         self.assertEqual(gallery.SCAN_INFO["total"], 1)
 
+    @unittest.skipUnless(gallery.PIL_AVAILABLE, "未安装 Pillow")
+    def test_scan_keeps_images_rejected_by_pillow_size_protection(self) -> None:
+        self.create_image("超大图片.png")
+
+        for error_type in (
+            gallery.Image.DecompressionBombError,
+            gallery.Image.DecompressionBombWarning,
+        ):
+            with self.subTest(error_type=error_type.__name__):
+                gallery.IMAGE_ANALYSIS_CACHE.clear()
+                with mock.patch.object(
+                    gallery.Image,
+                    "open",
+                    side_effect=error_type("图片像素超过安全限制"),
+                ):
+                    result = gallery.scan_library()
+
+                self.assertEqual(result["total"], 1)
+                self.assertIsNone(result["scanError"])
+                self.assertEqual(gallery.INDEX[0]["width"], 0)
+                self.assertEqual(gallery.INDEX[0]["height"], 0)
+
+    @unittest.skipUnless(gallery.PIL_AVAILABLE, "未安装 Pillow")
+    def test_thumbnail_skips_pillow_bombs_and_oversized_pixel_counts(self) -> None:
+        self.create_image("超大缩略图.png")
+        gallery.scan_library()
+        record = gallery.INDEX[0]
+
+        for error_type in (
+            gallery.Image.DecompressionBombError,
+            gallery.Image.DecompressionBombWarning,
+        ):
+            with self.subTest(error_type=error_type.__name__):
+                with mock.patch.object(
+                    gallery.Image,
+                    "open",
+                    side_effect=error_type("图片像素超过安全限制"),
+                ):
+                    self.assertIsNone(gallery.create_thumbnail(record, 520))
+
+        oversized = mock.MagicMock()
+        oversized.width = int(gallery.Image.MAX_IMAGE_PIXELS or 1) + 1
+        oversized.height = 1
+        image_context = mock.MagicMock()
+        image_context.__enter__.return_value = oversized
+        with mock.patch.object(gallery.Image, "open", return_value=image_context):
+            self.assertIsNone(gallery.create_thumbnail(record, 520))
+        oversized.thumbnail.assert_not_called()
+
     def test_scan_does_not_exclude_directory_named_like_application(self) -> None:
         self.create_image(f"{gallery.APP_DIR.name}/项目成品.png")
 

@@ -20,6 +20,7 @@ import threading
 import time
 import urllib.parse
 import uuid
+import warnings
 import webbrowser
 import zipfile
 from datetime import datetime
@@ -34,6 +35,10 @@ try:
     PIL_AVAILABLE = True
 except ImportError:
     PIL_AVAILABLE = False
+
+PIL_IMAGE_ERRORS: tuple[type[BaseException], ...] = (OSError, ValueError, TypeError)
+if PIL_AVAILABLE:
+    PIL_IMAGE_ERRORS += (Image.DecompressionBombError, Image.DecompressionBombWarning)
 
 try:
     from pillow_heif import register_heif_opener
@@ -66,7 +71,7 @@ STATE_FILE = STATE_DIR / "state.json"
 TRASH_FILE = STATE_DIR / "trash.json"
 PATHS_FILE = STATE_DIR / "paths.json"
 ANALYSIS_FILE = STATE_DIR / "analysis.json"
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.3"
 
 IMAGE_EXTENSIONS = {
     ".avif",
@@ -650,9 +655,11 @@ def image_dimensions(record_key: str, file_version: str, image_path: Path) -> tu
     width = height = 0
     if PIL_AVAILABLE:
         try:
-            with Image.open(image_path) as image:
-                width, height = (int(value) for value in image.size)
-        except (OSError, ValueError, TypeError):
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                with Image.open(image_path) as image:
+                    width, height = (int(value) for value in image.size)
+        except PIL_IMAGE_ERRORS:
             width = height = 0
     with STATE_LOCK:
         IMAGE_ANALYSIS_CACHE[record_key] = {
@@ -1639,19 +1646,25 @@ def create_thumbnail(record: dict[str, Any], size: int) -> Path | None:
             return output
         temporary = output.with_suffix(".tmp")
         try:
-            with Image.open(source) as image:
-                if getattr(image, "is_animated", False):
-                    image.seek(0)
-                image = ImageOps.exif_transpose(image)
-                image.thumbnail((size, size), Image.Resampling.LANCZOS)
-                if image.mode in {"CMYK", "P", "L", "LA"}:
-                    image = image.convert("RGBA" if "A" in image.mode else "RGB")
-                elif image.mode not in {"RGB", "RGBA"}:
-                    image = image.convert("RGB")
-                image.save(temporary, format="WEBP", quality=82, method=4)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                with Image.open(source) as image:
+                    max_pixels = Image.MAX_IMAGE_PIXELS
+                    if max_pixels and image.width * image.height > max_pixels:
+                        temporary.unlink(missing_ok=True)
+                        return None
+                    if getattr(image, "is_animated", False):
+                        image.seek(0)
+                    image = ImageOps.exif_transpose(image)
+                    image.thumbnail((size, size), Image.Resampling.LANCZOS)
+                    if image.mode in {"CMYK", "P", "L", "LA"}:
+                        image = image.convert("RGBA" if "A" in image.mode else "RGB")
+                    elif image.mode not in {"RGB", "RGBA"}:
+                        image = image.convert("RGB")
+                    image.save(temporary, format="WEBP", quality=82, method=4)
             temporary.replace(output)
             return output
-        except (OSError, ValueError):
+        except PIL_IMAGE_ERRORS:
             try:
                 temporary.unlink(missing_ok=True)
             except OSError:
@@ -2709,16 +2722,23 @@ class GalleryHandler(BaseHTTPRequestHandler):
                     if not output.exists():
                         temporary = output.with_suffix(".tmp")
                         try:
-                            with Image.open(source) as image:
-                                if getattr(image, "is_animated", False):
-                                    image.seek(0)
-                                image = ImageOps.exif_transpose(image)
-                                image.thumbnail((520, 520), Image.Resampling.LANCZOS)
-                                if image.mode not in {"RGB", "RGBA"}:
-                                    image = image.convert("RGBA" if "A" in image.mode else "RGB")
-                                image.save(temporary, format="WEBP", quality=82, method=4)
+                            with warnings.catch_warnings():
+                                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                                with Image.open(source) as image:
+                                    max_pixels = Image.MAX_IMAGE_PIXELS
+                                    if max_pixels and image.width * image.height > max_pixels:
+                                        raise Image.DecompressionBombError(
+                                            "图片像素超过安全缩略图限制"
+                                        )
+                                    if getattr(image, "is_animated", False):
+                                        image.seek(0)
+                                    image = ImageOps.exif_transpose(image)
+                                    image.thumbnail((520, 520), Image.Resampling.LANCZOS)
+                                    if image.mode not in {"RGB", "RGBA"}:
+                                        image = image.convert("RGBA" if "A" in image.mode else "RGB")
+                                    image.save(temporary, format="WEBP", quality=82, method=4)
                             temporary.replace(output)
-                        except (OSError, ValueError):
+                        except PIL_IMAGE_ERRORS:
                             temporary.unlink(missing_ok=True)
             if output.exists():
                 self.send_file(output, "image/webp", cache=True)
