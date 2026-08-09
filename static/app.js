@@ -174,6 +174,7 @@ const state = {
   sort: "newest",
   loading: false,
   scanning: false,
+  scanWarnings: [],
   scanPollTimer: 0,
   exhausted: false,
   requestId: 0,
@@ -273,6 +274,7 @@ function setLoading(isLoading, reset = false) {
 
 function updateGlobalStats(payload) {
   state.scanning = payload.scanning ?? false;
+  state.scanWarnings = payload.scanWarnings ?? state.scanWarnings;
   state.libraryTotal = payload.libraryTotal ?? state.libraryTotal;
   state.favoriteCount = payload.favoriteCount ?? state.favoriteCount;
   state.trashCount = payload.trashCount ?? state.trashCount;
@@ -461,6 +463,13 @@ function renderScanPaths() {
       const badge = document.createElement("span");
       badge.className = "missing-badge";
       badge.textContent = "目录不可用";
+      titleRow.append(badge);
+    }
+    if (item.warningCount) {
+      const badge = document.createElement("span");
+      badge.className = "warning-badge";
+      badge.textContent = `${item.warningCount} 条扫描警告`;
+      badge.title = item.warnings?.join("\n") || "部分目录或图片无法读取";
       titleRow.append(badge);
     }
     const value = document.createElement("p");
@@ -2245,7 +2254,12 @@ elements.rescan.addEventListener("click", async () => {
   elements.rescan.textContent = "正在扫描";
   try {
     const payload = await api("/api/rescan", { method: "POST", body: "{}" });
-    toast(`扫描完成，共 ${payload.scan.total} 张图片`);
+    const warningCount = payload.scan.scanWarnings?.length || 0;
+    toast(
+      warningCount
+        ? `扫描完成，共 ${payload.scan.total} 张图片；${warningCount} 条警告可在扫描目录设置中查看`
+        : `扫描完成，共 ${payload.scan.total} 张图片`,
+    );
     await loadImages(true);
   } catch (error) {
     toast(error.message, true);

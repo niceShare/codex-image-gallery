@@ -35,6 +35,14 @@ try:
 except ImportError:
     PIL_AVAILABLE = False
 
+try:
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+    HEIF_AVAILABLE = True
+except (ImportError, OSError, RuntimeError):
+    HEIF_AVAILABLE = False
+
 
 APP_DIR = Path(__file__).resolve().parent
 APP_HOME_ROOT = APP_DIR.parent.resolve()
@@ -58,11 +66,43 @@ STATE_FILE = STATE_DIR / "state.json"
 TRASH_FILE = STATE_DIR / "trash.json"
 PATHS_FILE = STATE_DIR / "paths.json"
 ANALYSIS_FILE = STATE_DIR / "analysis.json"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
+IMAGE_EXTENSIONS = {
+    ".avif",
+    ".bmp",
+    ".gif",
+    ".heic",
+    ".heif",
+    ".ico",
+    ".jpe",
+    ".jfif",
+    ".jpeg",
+    ".jpg",
+    ".png",
+    ".svg",
+    ".tif",
+    ".tiff",
+    ".webp",
+}
+IMAGE_CONTENT_TYPES = {
+    ".avif": "image/avif",
+    ".bmp": "image/bmp",
+    ".gif": "image/gif",
+    ".heic": "image/heic",
+    ".heif": "image/heif",
+    ".ico": "image/vnd.microsoft.icon",
+    ".jpe": "image/jpeg",
+    ".jfif": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".jpg": "image/jpeg",
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".webp": "image/webp",
+}
 SKIP_DIRECTORY_NAMES = {
-    APP_DIR.name,
     ".codex-image-library",
     ".codex-image-gallery",
     ".git",
@@ -74,6 +114,7 @@ SKIP_DIRECTORY_NAMES = {
 MAX_JSON_BYTES = 6 * 1024 * 1024
 MAX_STATE_JSON_BYTES = 256 * 1024 * 1024
 MAX_BATCH_ITEMS = 1000
+MAX_SCAN_WARNINGS_PER_PATH = 20
 THUMBNAIL_WORKERS = threading.BoundedSemaphore(3)
 
 FACET_DEFINITIONS = (
@@ -218,6 +259,8 @@ SCAN_INFO: dict[str, Any] = {
     "scannedAt": None,
     "scanning": False,
     "scanError": None,
+    "scanWarnings": [],
+    "pathScanWarnings": {},
     "total": 0,
     "totalBytes": 0,
     "categories": [],
@@ -336,6 +379,11 @@ def serialize_scan_paths() -> list[dict[str, Any]]:
             root_id = record["rootId"]
             counts[root_id] = counts.get(root_id, 0) + 1
             byte_counts[root_id] = byte_counts.get(root_id, 0) + record["bytes"]
+        path_warnings = {
+            str(root_id): list(warnings)
+            for root_id, warnings in SCAN_INFO.get("pathScanWarnings", {}).items()
+            if isinstance(warnings, list)
+        }
     with STATE_LOCK:
         default_id = DEFAULT_PATH_ID
         paths = [dict(item) for item in SCAN_PATHS]
@@ -346,6 +394,8 @@ def serialize_scan_paths() -> list[dict[str, Any]]:
             "exists": Path(item["path"]).is_dir(),
             "imageCount": counts.get(item["id"], 0),
             "sizeLabel": display_size(byte_counts.get(item["id"], 0)),
+            "warningCount": len(path_warnings.get(item["id"], [])),
+            "warnings": path_warnings.get(item["id"], []),
         }
         for item in sorted(paths, key=lambda item: item["id"] != default_id)
     ]
@@ -779,6 +829,41 @@ def is_skipped_directory(name: str) -> bool:
     return name in SKIP_DIRECTORY_NAMES
 
 
+def scan_warning_message(root_path: Path, error: OSError) -> str:
+    location = "."
+    filename = getattr(error, "filename", None)
+    if filename:
+        try:
+            candidate = Path(os.fsdecode(filename))
+            try:
+                relative = candidate.relative_to(root_path)
+                location = relative.as_posix() or "."
+            except ValueError:
+                location = candidate.name or "."
+        except (TypeError, ValueError):
+            pass
+    detail = getattr(error, "strerror", None) or str(error) or error.__class__.__name__
+    return f"{location}：{detail}"
+
+
+def append_scan_warning(warnings: list[str], message: str) -> None:
+    if message in warnings:
+        return
+    if len(warnings) < MAX_SCAN_WARNINGS_PER_PATH:
+        warnings.append(message)
+    elif len(warnings) == MAX_SCAN_WARNINGS_PER_PATH:
+        warnings.append("还有更多目录或文件无法读取")
+
+
+def should_skip_scan_directory(path: Path) -> bool:
+    if is_skipped_directory(path.name):
+        return True
+    try:
+        return path.resolve(strict=False) == STATE_DIR
+    except OSError:
+        return False
+
+
 def display_size(byte_count: int) -> str:
     value = float(byte_count)
     for unit in ("B", "KB", "MB", "GB", "TB"):
@@ -1186,39 +1271,111 @@ def scan_library() -> dict[str, Any]:
         with INDEX_LOCK:
             SCAN_INFO["scanning"] = True
             SCAN_INFO["scanError"] = None
+            SCAN_INFO["scanWarnings"] = []
+            SCAN_INFO["pathScanWarnings"] = {}
         try:
             records: list[dict[str, Any]] = []
             seen_absolute_paths: set[str] = set()
+            path_scan_warnings: dict[str, list[str]] = {}
             for root_config in configured_paths():
                 root_path = Path(root_config["path"])
-                if not root_path.is_dir() or root_path in {STATE_DIR, APP_DIR}:
+                root_warnings: list[str] = []
+                path_scan_warnings[root_config["id"]] = root_warnings
+                if not root_path.is_dir():
+                    append_scan_warning(root_warnings, "扫描根目录不存在或不可读")
                     continue
-                for base, directory_names, filenames in os.walk(root_path, followlinks=False):
-                    directory_names[:] = [
-                        name for name in directory_names if not is_skipped_directory(name)
-                    ]
+                if root_path == STATE_DIR:
+                    append_scan_warning(root_warnings, "图库状态目录不会作为图片目录扫描")
+                    continue
+                visited_directories: set[tuple[int, int]] = set()
+                unsupported_image_formats: dict[str, int] = {}
+
+                def handle_walk_error(error: OSError) -> None:
+                    append_scan_warning(root_warnings, scan_warning_message(root_path, error))
+
+                for base, directory_names, filenames in os.walk(
+                    root_path,
+                    followlinks=True,
+                    onerror=handle_walk_error,
+                ):
                     base_path = Path(base)
+                    try:
+                        base_stat = base_path.stat()
+                    except OSError as error:
+                        append_scan_warning(
+                            root_warnings,
+                            scan_warning_message(root_path, error),
+                        )
+                        directory_names[:] = []
+                        continue
+                    directory_identity = (base_stat.st_dev, base_stat.st_ino)
+                    if directory_identity in visited_directories:
+                        directory_names[:] = []
+                        continue
+                    visited_directories.add(directory_identity)
+                    directory_names[:] = sorted(
+                        [
+                            name
+                            for name in directory_names
+                            if not should_skip_scan_directory(base_path / name)
+                        ],
+                        key=lambda name: (
+                            (base_path / name).is_symlink(),
+                            name.casefold(),
+                        ),
+                    )
                     for filename in filenames:
                         if filename.startswith("."):
                             continue
                         image_path = base_path / filename
                         if image_path.suffix.lower() not in IMAGE_EXTENSIONS:
+                            guessed_type = mimetypes.guess_type(filename)[0] or ""
+                            if guessed_type.startswith("image/"):
+                                extension = image_path.suffix.lower() or "无扩展名"
+                                unsupported_image_formats[extension] = (
+                                    unsupported_image_formats.get(extension, 0) + 1
+                                )
                             continue
-                        absolute_key = str(image_path.resolve(strict=False))
+                        try:
+                            absolute_key = str(image_path.resolve(strict=False))
+                        except OSError as error:
+                            append_scan_warning(
+                                root_warnings,
+                                scan_warning_message(root_path, error),
+                            )
+                            continue
                         if absolute_key in seen_absolute_paths:
                             continue
                         record = record_from_path(image_path, root_config)
                         if record:
                             seen_absolute_paths.add(absolute_key)
                             records.append(record)
+                        else:
+                            append_scan_warning(
+                                root_warnings,
+                                f"{image_path.relative_to(root_path).as_posix()}：图片无法读取",
+                            )
+                if unsupported_image_formats:
+                    summary = "、".join(
+                        f"{extension.upper().lstrip('.')} {count} 张"
+                        for extension, count in sorted(unsupported_image_formats.items())
+                    )
+                    append_scan_warning(root_warnings, f"暂不支持的图片格式：{summary}")
 
             records.sort(key=lambda item: item["mtime"], reverse=True)
             scanned_at = datetime.now().astimezone().isoformat(timespec="seconds")
+            scan_warnings = [
+                f"{root_config['label']}：{warning}"
+                for root_config in configured_paths()
+                for warning in path_scan_warnings.get(root_config["id"], [])
+            ]
             with INDEX_LOCK:
                 INDEX[:] = records
                 INDEX_BY_KEY.clear()
                 INDEX_BY_KEY.update({record["key"]: record for record in records})
                 SCAN_INFO["scannedAt"] = scanned_at
+                SCAN_INFO["scanWarnings"] = scan_warnings
+                SCAN_INFO["pathScanWarnings"] = path_scan_warnings
             rebuild_scan_aggregates()
             migrate_legacy_favorites(records)
             persist_analysis_cache({record["key"] for record in records})
@@ -1245,7 +1402,8 @@ def start_scan_in_background() -> threading.Thread | None:
             scan = scan_library()
             print(
                 f"扫描完成：{scan['total']} 张图片，{scan['totalSizeLabel']}，"
-                f"{len(scan['categories'])} 个分类"
+                f"{len(scan['categories'])} 个分类，"
+                f"{len(scan.get('scanWarnings', []))} 条警告"
             )
         except Exception as error:
             print(f"扫描失败：{error}", file=sys.stderr)
@@ -1444,6 +1602,8 @@ def query_images(params: dict[str, list[str]]) -> dict[str, Any]:
         "scannedAt": scan_info.get("scannedAt"),
         "scanning": scan_info.get("scanning", False),
         "scanError": scan_info.get("scanError"),
+        "scanWarningCount": len(scan_info.get("scanWarnings", [])),
+        "scanWarnings": scan_info.get("scanWarnings", []),
         "paths": serialize_scan_paths(),
     }
     # 文件夹树可能很大，只随第一页返回；前端后续分页会复用已加载的层级。
@@ -2212,7 +2372,13 @@ class GalleryHandler(BaseHTTPRequestHandler):
             stat = path.stat()
             self.send_response(HTTPStatus.OK)
             self.send_security_headers()
-            self.send_header("Content-Type", content_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream")
+            resolved_content_type = (
+                content_type
+                or IMAGE_CONTENT_TYPES.get(path.suffix.casefold())
+                or mimetypes.guess_type(path.name)[0]
+                or "application/octet-stream"
+            )
+            self.send_header("Content-Type", resolved_content_type)
             self.send_header("Content-Length", str(stat.st_size))
             self.send_header("Cache-Control", "public, max-age=31536000, immutable" if cache else "no-cache")
             self.end_headers()
@@ -2290,6 +2456,7 @@ class GalleryHandler(BaseHTTPRequestHandler):
                     "paths": paths,
                     "defaultId": DEFAULT_PATH_ID,
                     "pillow": PIL_AVAILABLE,
+                    "heif": HEIF_AVAILABLE,
                     "app": "Codex 图库",
                     "version": APP_VERSION,
                     "platform": sys.platform,

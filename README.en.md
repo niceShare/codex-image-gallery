@@ -7,6 +7,8 @@ A local-first web gallery for Codex and AI-generated images. It scans folders yo
 ## Highlights
 
 - Add, edit, remove, and select a default scan path
+- Scan PNG, JPEG, WebP, GIF, AVIF, BMP, HEIC/HEIF, ICO, SVG, and TIFF images
+- Follow directory symlinks safely and surface permission or file-read warnings in scan path settings
 - Browse an expandable folder tree for every scan root and filter a folder with all descendants
 - Search filenames, paths, categories, tags, and generation prompts
 - Filter by locally inferred time, role, scene, prop, style, type, tone, orientation, resolution, project, source, and format

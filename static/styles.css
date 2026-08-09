@@ -1737,7 +1737,8 @@ body[data-density="large"] {
 }
 
 .default-badge,
-.missing-badge {
+.missing-badge,
+.warning-badge {
   flex: 0 0 auto;
   padding: 3px 7px;
   border-radius: 999px;
@@ -1753,6 +1754,21 @@ body[data-density="large"] {
 .missing-badge {
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+.warning-badge {
+  background: color-mix(in srgb, #d97706 14%, transparent);
+  color: #b45309;
+}
+
+@media (prefers-color-scheme: dark) {
+  body:not([data-theme="light"]) .warning-badge {
+    color: #fbbf24;
+  }
+}
+
+body[data-theme="dark"] .warning-badge {
+  color: #fbbf24;
 }
 
 .scan-path-value {

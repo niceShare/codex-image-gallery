@@ -9,6 +9,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import server as gallery
 
@@ -56,6 +57,8 @@ class GalleryTestCase(unittest.TestCase):
                 "scannedAt": None,
                 "scanning": False,
                 "scanError": None,
+                "scanWarnings": [],
+                "pathScanWarnings": {},
                 "total": 0,
                 "totalBytes": 0,
                 "totalSizeLabel": "0 B",
@@ -108,6 +111,73 @@ class GalleryTestCase(unittest.TestCase):
         self.assertFalse(gallery.SCAN_INFO["scanning"])
         self.assertIsNone(gallery.SCAN_INFO["scanError"])
         self.assertEqual(gallery.SCAN_INFO["total"], 1)
+
+    def test_scan_does_not_exclude_directory_named_like_application(self) -> None:
+        self.create_image(f"{gallery.APP_DIR.name}/项目成品.png")
+
+        result = gallery.scan_library()
+
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(gallery.INDEX[0]["path"], f"{gallery.APP_DIR.name}/项目成品.png")
+
+    @unittest.skipUnless(hasattr(os, "symlink"), "当前平台不支持符号链接")
+    def test_scan_follows_directory_symlink_without_recursing_forever(self) -> None:
+        external = self.base / "external"
+        external.mkdir()
+        (external / "链接图片.png").write_bytes(PNG_BYTES)
+        link = self.library / "链接目录"
+        try:
+            link.symlink_to(external, target_is_directory=True)
+            (external / "返回图库").symlink_to(self.library, target_is_directory=True)
+        except OSError as error:
+            self.skipTest(f"无法创建符号链接：{error}")
+
+        result = gallery.scan_library()
+
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(gallery.INDEX[0]["path"], "链接目录/链接图片.png")
+
+    def test_scan_supports_additional_image_formats(self) -> None:
+        extensions = ("bmp", "heic", "heif", "ico", "jpe", "jfif", "svg", "tif", "tiff")
+        for extension in extensions:
+            self.create_image(f"更多格式/示例.{extension}")
+
+        result = gallery.scan_library()
+
+        self.assertEqual(result["total"], len(extensions))
+        self.assertEqual(
+            {record["extension"] for record in gallery.INDEX},
+            set(extensions),
+        )
+
+    def test_scan_warns_about_recognized_but_unsupported_image_format(self) -> None:
+        unsupported = self.library / "设计源文件.psd"
+        unsupported.write_bytes(b"not-a-real-psd")
+
+        result = gallery.scan_library()
+
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(len(result["scanWarnings"]), 1)
+        self.assertIn("PSD 1 张", result["scanWarnings"][0])
+
+    def test_scan_surfaces_walk_permission_errors(self) -> None:
+        self.create_image("可读.png")
+
+        def fake_walk(root: Path, *, followlinks: bool, onerror: object):
+            self.assertTrue(followlinks)
+            assert callable(onerror)
+            onerror(PermissionError(13, "Permission denied", str(self.library / "受限目录")))
+            yield str(root), [], ["可读.png"]
+
+        with mock.patch.object(gallery.os, "walk", side_effect=fake_walk):
+            result = gallery.scan_library()
+
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(len(result["scanWarnings"]), 1)
+        self.assertIn("受限目录", result["scanWarnings"][0])
+        serialized = gallery.serialize_scan_paths()[0]
+        self.assertEqual(serialized["warningCount"], 1)
+        self.assertIn("受限目录", serialized["warnings"][0])
 
     def test_scan_builds_multidimensional_tags_and_facets(self) -> None:
         self.create_image(
