@@ -43,6 +43,7 @@
         </section>
 
         <div class="sidebar-footer">
+          <button id="characterLibraryButton" class="secondary-button full-width" type="button">角色库设置</button>
           <button id="tagManagerButton" class="secondary-button full-width" type="button">标签管理</button>
           <button id="deduplicateButton" class="secondary-button full-width" type="button">清理严格重复图片</button>
           <button id="cleanVideoFramesButton" class="secondary-button full-width" type="button">清理 Codex 视频帧</button>
@@ -112,6 +113,7 @@
           <div class="batch-actions">
             <button id="batchSaveButton" class="secondary-button" type="button">批量保存</button>
             <button id="batchZipButton" class="secondary-button" type="button">打包 ZIP</button>
+            <button id="batchCharacterButton" class="secondary-button" type="button">添加到角色库</button>
             <button id="batchTagButton" class="secondary-button" type="button">批量添加标签</button>
             <button id="batchDeleteButton" class="danger-button" type="button">批量移到回收站</button>
             <button id="clearSelectionButton" class="text-button" type="button">取消选择</button>
@@ -222,10 +224,51 @@
           </section>
 
           <div class="detail-actions">
+            <button id="assignCharacterButton" class="secondary-button" type="button">设为角色</button>
             <button id="revealButton" class="secondary-button" type="button">在 Finder 中显示</button>
             <button id="deleteButton" class="danger-button" type="button">移到回收站</button>
           </div>
         </aside>
+      </div>
+    </dialog>
+
+    <dialog id="characterLibraryDialog" class="settings-dialog character-library-dialog">
+      <div class="settings-shell">
+        <header class="settings-header">
+          <div>
+            <h2>角色库设置</h2>
+            <p>角色库下的每个一级文件夹代表一个角色。</p>
+          </div>
+          <button id="closeCharacterLibrary" class="settings-close" type="button" aria-label="关闭角色库设置">×</button>
+        </header>
+
+        <form id="characterLibraryForm" class="scan-path-form character-library-form">
+          <div class="form-heading">
+            <div>
+              <h3>角色库根目录</h3>
+              <p id="characterLibraryHint">选择一个已存在的文件夹作为角色库。</p>
+            </div>
+          </div>
+          <label class="field-block" for="characterLibraryRoot">
+            <span>文件夹路径</span>
+            <div class="path-input-row">
+              <input id="characterLibraryRoot" type="text" autocomplete="off" required placeholder="~/Pictures/Characters" />
+              <button id="pickCharacterLibrary" class="secondary-button" type="button">选择文件夹</button>
+            </div>
+          </label>
+          <div class="path-form-actions">
+            <button id="saveCharacterLibrary" class="primary-button" type="submit">保存角色库</button>
+          </div>
+        </form>
+
+        <section class="character-overview" aria-labelledby="characterOverviewTitle">
+          <div class="section-heading">
+            <h3 id="characterOverviewTitle">已有角色</h3>
+            <span id="characterLibraryCount">0 个角色</span>
+          </div>
+          <div id="characterLibraryList" class="character-library-list" aria-live="polite"></div>
+          <p id="characterLibraryEmpty" class="character-library-empty">还没有角色目录，第一次分配图片时会自动创建。</p>
+        </section>
       </div>
     </dialog>
 
@@ -327,6 +370,28 @@
         <div class="confirm-actions">
           <button id="cancelBatchTag" class="secondary-button" type="button">取消</button>
           <button id="saveBatchTags" class="primary-button" type="submit">添加标签</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="characterAssignDialog" class="confirm-dialog character-assign-dialog">
+      <form id="characterAssignForm">
+        <h2 id="characterAssignTitle">添加到角色库</h2>
+        <p id="characterAssignSummary">选择已有角色，或输入新角色名称。</p>
+        <label class="field-block" for="characterNameInput">
+          <span>角色名称</span>
+          <input id="characterNameInput" type="text" list="characterOptions" autocomplete="off" maxlength="80" required placeholder="例如：星璃" />
+          <datalist id="characterOptions"></datalist>
+        </label>
+        <p id="characterAssignNote" class="character-assign-note">没有同名角色时会自动新建目录；同名图片会自动编号，不会覆盖原文件。</p>
+        <div id="characterAssignStatus" class="batch-export-status" role="status" aria-live="polite" hidden>
+          <div class="batch-export-progress" aria-hidden="true"><span></span></div>
+          <strong id="characterAssignStatusTitle">正在处理</strong>
+          <p id="characterAssignStatusText"></p>
+        </div>
+        <div class="confirm-actions">
+          <button id="cancelCharacterAssign" class="secondary-button" type="button">取消</button>
+          <button id="runCharacterAssign" class="primary-button" type="submit">添加到角色库</button>
         </div>
       </form>
     </dialog>

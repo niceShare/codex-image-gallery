@@ -58,7 +58,7 @@ STATE_FILE = STATE_DIR / "state.json"
 TRASH_FILE = STATE_DIR / "trash.json"
 PATHS_FILE = STATE_DIR / "paths.json"
 ANALYSIS_FILE = STATE_DIR / "analysis.json"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
 SKIP_DIRECTORY_NAMES = {
@@ -213,6 +213,7 @@ ANALYSIS_CACHE_DIRTY = False
 TRASH_ITEMS: list[dict[str, Any]] = []
 SCAN_PATHS: list[dict[str, str]] = []
 DEFAULT_PATH_ID = ""
+CHARACTER_LIBRARY_ROOT = ""
 SCAN_INFO: dict[str, Any] = {
     "scannedAt": None,
     "scanning": False,
@@ -412,6 +413,112 @@ def delete_scan_path(item_id: str) -> None:
         persist_scan_paths()
 
 
+WINDOWS_RESERVED_NAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{number}" for number in range(1, 10)),
+    *(f"LPT{number}" for number in range(1, 10)),
+}
+
+
+def normalized_character_library_root(value: Any) -> Path:
+    cleaned = str(value or "").strip()
+    if not cleaned:
+        raise ValueError("请选择角色库根目录")
+    root = Path(cleaned).expanduser().resolve(strict=False)
+    if not root.exists():
+        raise FileNotFoundError("角色库根目录不存在")
+    if not root.is_dir():
+        raise ValueError("角色库路径不是文件夹")
+    return root
+
+
+def normalize_character_name(value: Any) -> str:
+    name = re.sub(r"\s+", " ", str(value or "").strip())
+    if not name:
+        raise ValueError("请输入角色名称")
+    if len(name) > 80:
+        raise ValueError("角色名称最多 80 个字符")
+    if name in {".", ".."} or name.startswith("."):
+        raise ValueError("角色名称不能是隐藏目录")
+    if name.endswith((" ", ".")):
+        raise ValueError("角色名称不能以空格或句点结尾")
+    if re.search(r'[<>:"/\\|?*\x00-\x1f]', name):
+        raise ValueError("角色名称不能包含路径分隔符或系统保留字符")
+    if name.partition(".")[0].upper() in WINDOWS_RESERVED_NAMES:
+        raise ValueError("角色名称不能使用系统保留名")
+    return name
+
+
+def set_character_library_root(value: Any) -> dict[str, Any]:
+    global CHARACTER_LIBRARY_ROOT
+    root = normalized_character_library_root(value)
+    with STATE_LOCK:
+        CHARACTER_LIBRARY_ROOT = str(root)
+        persist_user_state()
+    return serialize_character_library()
+
+
+def serialize_character_library() -> dict[str, Any]:
+    with STATE_LOCK:
+        root_value = CHARACTER_LIBRARY_ROOT
+    if not root_value:
+        return {"configured": False, "root": "", "exists": False, "items": [], "total": 0}
+
+    root = Path(root_value)
+    if not root.is_dir():
+        return {"configured": True, "root": str(root), "exists": False, "items": [], "total": 0}
+
+    items: list[dict[str, Any]] = []
+    try:
+        directories = sorted(root.iterdir(), key=lambda path: path.name.casefold())
+    except OSError:
+        directories = []
+    for directory in directories:
+        if directory.is_symlink() or not directory.is_dir() or directory.name.startswith("."):
+            continue
+        try:
+            image_count = sum(
+                1
+                for path in directory.iterdir()
+                if path.is_file() and path.suffix.casefold() in IMAGE_EXTENSIONS
+            )
+        except OSError:
+            image_count = 0
+        items.append({"name": directory.name, "imageCount": image_count})
+    return {
+        "configured": True,
+        "root": str(root),
+        "exists": True,
+        "items": items,
+        "total": len(items),
+    }
+
+
+def character_directory(name_value: Any) -> tuple[str, Path, bool]:
+    name = normalize_character_name(name_value)
+    with STATE_LOCK:
+        root_value = CHARACTER_LIBRARY_ROOT
+    if not root_value:
+        raise ValueError("请先配置角色库根目录")
+    root = normalized_character_library_root(root_value)
+    try:
+        entries = list(root.iterdir())
+    except OSError as error:
+        raise OSError(f"无法读取角色库：{error}") from error
+    for entry in entries:
+        if entry.name.casefold() != name.casefold():
+            continue
+        if entry.is_symlink() or not entry.is_dir():
+            raise ValueError("同名路径不是可用的角色目录")
+        return entry.name, entry, False
+    destination = root / name
+    destination.mkdir()
+    return name, destination, True
+
+
 def normalize_custom_tags(value: Any) -> list[str]:
     if isinstance(value, str):
         candidates = re.split(r"[,，;；\n]+", value)
@@ -435,6 +542,7 @@ def normalize_custom_tags(value: Any) -> list[str]:
 
 def load_persistent_state() -> None:
     global FAVORITES, CUSTOM_TAGS, TRASH_ITEMS, IMAGE_ANALYSIS_CACHE, ANALYSIS_CACHE_DIRTY
+    global CHARACTER_LIBRARY_ROOT
     ensure_state_dirs()
     load_scan_path_config()
     state = load_json(STATE_FILE, {"favorites": []}, MAX_STATE_JSON_BYTES)
@@ -452,6 +560,8 @@ def load_persistent_state() -> None:
             for key, value in raw_tags.items()
             if isinstance(key, str) and (tags := normalize_custom_tags(value))
         } if isinstance(raw_tags, dict) else {}
+        raw_character_root = state.get("characterLibraryRoot", "") if isinstance(state, dict) else ""
+        CHARACTER_LIBRARY_ROOT = str(raw_character_root).strip()
         TRASH_ITEMS = trash if isinstance(trash, list) else []
         IMAGE_ANALYSIS_CACHE = {
             str(key): value
@@ -472,6 +582,7 @@ def persist_user_state() -> None:
             {
                 "favorites": sorted(FAVORITES),
                 "tags": {key: value for key, value in sorted(CUSTOM_TAGS.items())},
+                "characterLibraryRoot": CHARACTER_LIBRARY_ROOT,
             },
         )
 
@@ -1551,6 +1662,87 @@ def records_for_export(keys_value: Any) -> tuple[list[dict[str, Any]], int]:
     return records, len(keys) - len(records)
 
 
+def sidecar_target_for(source: Path, image_source: Path, image_target: Path) -> Path:
+    if source == Path(str(image_source) + ".json"):
+        return Path(str(image_target) + ".json")
+    return image_target.with_suffix(".json")
+
+
+def unique_character_target(record: dict[str, Any], destination: Path, used_names: set[str]) -> Path:
+    source = absolute_for_record(record)
+    while True:
+        target_name = unique_flat_filename(record["name"], used_names, destination)
+        target = destination / target_name
+        sidecar_targets = [
+            sidecar_target_for(sidecar, source, target)
+            for sidecar in metadata_candidates(source)
+            if sidecar.is_file()
+        ]
+        if not any(path.exists() or path.is_symlink() for path in sidecar_targets):
+            return target
+
+
+def assign_records_to_character(keys_value: Any, character_value: Any) -> dict[str, Any]:
+    records, missing = records_for_export(keys_value)
+    copied: list[str] = []
+    errors: list[dict[str, str]] = []
+    already_present = 0
+    copied_sidecars = 0
+    used_names: set[str] = set()
+
+    with EXPORT_LOCK:
+        character, destination, created = character_directory(character_value)
+        for record in records:
+            source = absolute_for_record(record)
+            if not source.is_file():
+                errors.append({"key": record["key"], "error": "图片文件不存在"})
+                continue
+            try:
+                if source.parent.resolve(strict=False) == destination.resolve(strict=False):
+                    already_present += 1
+                    continue
+            except OSError:
+                pass
+
+            target = unique_character_target(record, destination, used_names)
+            created_paths: list[Path] = []
+            record_sidecars = 0
+            try:
+                shutil.copy2(source, target)
+                created_paths.append(target)
+                for sidecar in metadata_candidates(source):
+                    if not sidecar.is_file():
+                        continue
+                    sidecar_target = sidecar_target_for(sidecar, source, target)
+                    shutil.copy2(sidecar, sidecar_target)
+                    created_paths.append(sidecar_target)
+                    record_sidecars += 1
+                copied.append(target.name)
+                copied_sidecars += record_sidecars
+            except OSError as error:
+                for created_path in reversed(created_paths):
+                    try:
+                        created_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                errors.append({"key": record["key"], "error": str(error)})
+
+    if not copied and not already_present and errors:
+        raise OSError(errors[0]["error"])
+    return {
+        "character": character,
+        "createdCharacter": created,
+        "destination": str(destination),
+        "copied": len(copied),
+        "copiedSidecars": copied_sidecars,
+        "alreadyPresent": already_present,
+        "failed": len(errors),
+        "missing": missing,
+        "files": copied,
+        "errors": errors[:50],
+    }
+
+
 def copy_records_to_directory(keys_value: Any, destination_value: Any) -> dict[str, Any]:
     records, missing = records_for_export(keys_value)
     destination = normalized_destination_directory(destination_value)
@@ -2062,6 +2254,9 @@ class GalleryHandler(BaseHTTPRequestHandler):
                 }
             )
             return
+        if route == "/api/characters":
+            self.send_json({"ok": True, **serialize_character_library()})
+            return
         if route == "/api/image":
             record_key = params.get("key", params.get("path", [""]))[0]
             record = record_for_key(record_key)
@@ -2099,6 +2294,7 @@ class GalleryHandler(BaseHTTPRequestHandler):
                     "version": APP_VERSION,
                     "platform": sys.platform,
                     "nativeFolderPicker": sys.platform == "darwin" and bool(shutil.which("osascript")),
+                    "characterLibrary": serialize_character_library(),
                 }
             )
             return
@@ -2118,6 +2314,7 @@ class GalleryHandler(BaseHTTPRequestHandler):
                 prompt = {
                     "save": "选择批量保存图片的目标目录",
                     "zip": "选择 ZIP 压缩包的目标目录",
+                    "character": "选择角色库根目录",
                 }.get(str(body.get("purpose", "")), "选择要扫描的图片目录")
                 result = subprocess.run(
                     [
@@ -2197,6 +2394,14 @@ class GalleryHandler(BaseHTTPRequestHandler):
             if route == "/api/tags/delete":
                 changed = delete_custom_tag(body.get("tag"))
                 self.send_json({"ok": True, "changed": changed, "items": custom_tag_summary()})
+                return
+            if route == "/api/characters/config":
+                result = set_character_library_root(body.get("root"))
+                self.send_json({"ok": True, **result})
+                return
+            if route == "/api/characters/assign":
+                result = assign_records_to_character(body.get("keys"), body.get("character"))
+                self.send_json({"ok": True, **result})
                 return
             if route == "/api/export/copy":
                 result = copy_records_to_directory(body.get("keys"), body.get("destination"))

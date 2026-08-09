@@ -43,6 +43,7 @@ class GalleryTestCase(unittest.TestCase):
             {"id": root_id, "path": str(self.library), "label": "测试图库"}
         ]
         gallery.DEFAULT_PATH_ID = root_id
+        gallery.CHARACTER_LIBRARY_ROOT = ""
         gallery.INDEX.clear()
         gallery.INDEX_BY_KEY.clear()
         gallery.FAVORITES.clear()
@@ -246,6 +247,73 @@ class GalleryTestCase(unittest.TestCase):
         self.assertTrue((destination / "同名-3.png").exists())
         self.assertEqual(list(destination.glob("*.json")), [])
 
+    def test_character_library_creates_character_and_copies_sidecars(self) -> None:
+        self.create_image("第一组/同名.png", "角色提示词")
+        self.create_image("第二组/同名.png")
+        gallery.scan_library()
+        character_root = self.base / "characters"
+        character_root.mkdir()
+
+        config = gallery.set_character_library_root(character_root)
+        result = gallery.assign_records_to_character(
+            [record["key"] for record in gallery.INDEX],
+            "星璃",
+        )
+
+        self.assertTrue(config["configured"])
+        self.assertTrue(result["createdCharacter"])
+        self.assertEqual(result["copied"], 2)
+        self.assertEqual(result["copiedSidecars"], 1)
+        character_dir = character_root / "星璃"
+        self.assertEqual(
+            sorted(path.name for path in character_dir.glob("*.png")),
+            ["同名-2.png", "同名.png"],
+        )
+        sidecars = list(character_dir.glob("*.json"))
+        self.assertEqual(len(sidecars), 1)
+        self.assertIn("角色提示词", sidecars[0].read_text(encoding="utf-8"))
+        self.assertEqual(gallery.serialize_character_library()["items"][0]["imageCount"], 2)
+        persisted = json.loads(gallery.STATE_FILE.read_text(encoding="utf-8"))
+        self.assertEqual(persisted["characterLibraryRoot"], str(character_root.resolve()))
+        gallery.CHARACTER_LIBRARY_ROOT = ""
+        gallery.load_persistent_state()
+        self.assertEqual(gallery.CHARACTER_LIBRARY_ROOT, str(character_root.resolve()))
+
+        repeated = gallery.assign_records_to_character(
+            [gallery.INDEX[0]["key"]],
+            "星璃",
+        )
+        self.assertFalse(repeated["createdCharacter"])
+        self.assertEqual(repeated["copied"], 1)
+        self.assertEqual(len(list(character_dir.glob("*.png"))), 3)
+
+        character_root_id = gallery.path_id_for(character_root)
+        gallery.SCAN_PATHS[:] = [
+            {"id": character_root_id, "path": str(character_root), "label": "角色库"}
+        ]
+        gallery.DEFAULT_PATH_ID = character_root_id
+        gallery.scan_library()
+        existing = gallery.assign_records_to_character(
+            [gallery.INDEX[0]["key"]],
+            "星璃",
+        )
+        self.assertEqual(existing["alreadyPresent"], 1)
+        self.assertEqual(existing["copied"], 0)
+        self.assertEqual(len(list(character_dir.glob("*.png"))), 3)
+
+    def test_character_library_rejects_unsafe_character_names(self) -> None:
+        self.create_image("角色.png")
+        gallery.scan_library()
+        character_root = self.base / "characters"
+        character_root.mkdir()
+        gallery.set_character_library_root(character_root)
+
+        for name in ("../越界", ".hidden", "CON", "角色/子目录"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                gallery.assign_records_to_character([gallery.INDEX[0]["key"]], name)
+
+        self.assertEqual(list(character_root.iterdir()), [])
+
     def test_batch_zip_is_flat_and_renames_duplicate_names(self) -> None:
         self.create_image("第一组/同名.png", "不应打包侧车")
         self.create_image("第二组/同名.png")
@@ -402,6 +470,20 @@ class GalleryTestCase(unittest.TestCase):
             )
             self.assertEqual(packaged["packaged"], 1)
             self.assertTrue(Path(str(packaged["archivePath"])).exists())
+
+            character_root = self.base / "http-characters"
+            character_root.mkdir()
+            character_config = post(
+                "/api/characters/config",
+                {"root": str(character_root)},
+            )
+            self.assertTrue(character_config["configured"])
+            assigned = post(
+                "/api/characters/assign",
+                {"keys": [key], "character": "测试角色"},
+            )
+            self.assertEqual(assigned["copied"], 1)
+            self.assertTrue((character_root / "测试角色" / frame.name).exists())
 
             preview = post("/api/video-frames/cleanup", {"dryRun": True})
             self.assertEqual(preview["candidates"], 1)

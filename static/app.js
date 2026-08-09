@@ -30,6 +30,17 @@ const elements = {
   facetControls: $("#facetControls"),
   clearFacets: $("#clearFacetsButton"),
   rootPath: $("#rootPath"),
+  characterLibraryButton: $("#characterLibraryButton"),
+  characterLibraryDialog: $("#characterLibraryDialog"),
+  closeCharacterLibrary: $("#closeCharacterLibrary"),
+  characterLibraryForm: $("#characterLibraryForm"),
+  characterLibraryRoot: $("#characterLibraryRoot"),
+  characterLibraryHint: $("#characterLibraryHint"),
+  characterLibraryCount: $("#characterLibraryCount"),
+  characterLibraryList: $("#characterLibraryList"),
+  characterLibraryEmpty: $("#characterLibraryEmpty"),
+  pickCharacterLibrary: $("#pickCharacterLibrary"),
+  saveCharacterLibrary: $("#saveCharacterLibrary"),
   pathSettingsButton: $("#pathSettingsButton"),
   pathSettingsDialog: $("#pathSettingsDialog"),
   closePathSettings: $("#closePathSettings"),
@@ -65,6 +76,7 @@ const elements = {
   selectedCount: $("#selectedCount"),
   batchSaveButton: $("#batchSaveButton"),
   batchZipButton: $("#batchZipButton"),
+  batchCharacterButton: $("#batchCharacterButton"),
   batchTagButton: $("#batchTagButton"),
   batchDeleteButton: $("#batchDeleteButton"),
   clearSelectionButton: $("#clearSelectionButton"),
@@ -85,6 +97,18 @@ const elements = {
   pickBatchExportPath: $("#pickBatchExportPath"),
   cancelBatchExport: $("#cancelBatchExport"),
   runBatchExport: $("#runBatchExport"),
+  characterAssignDialog: $("#characterAssignDialog"),
+  characterAssignForm: $("#characterAssignForm"),
+  characterAssignTitle: $("#characterAssignTitle"),
+  characterAssignSummary: $("#characterAssignSummary"),
+  characterNameInput: $("#characterNameInput"),
+  characterOptions: $("#characterOptions"),
+  characterAssignNote: $("#characterAssignNote"),
+  characterAssignStatus: $("#characterAssignStatus"),
+  characterAssignStatusTitle: $("#characterAssignStatusTitle"),
+  characterAssignStatusText: $("#characterAssignStatusText"),
+  cancelCharacterAssign: $("#cancelCharacterAssign"),
+  runCharacterAssign: $("#runCharacterAssign"),
   sentinel: $("#loadMoreSentinel"),
   preview: $("#previewDialog"),
   previewStage: $("#previewStage"),
@@ -108,6 +132,7 @@ const elements = {
   detailPrompt: $("#detailPrompt"),
   detailPath: $("#detailPath"),
   copyPrompt: $("#copyPrompt"),
+  assignCharacter: $("#assignCharacterButton"),
   reveal: $("#revealButton"),
   delete: $("#deleteButton"),
   zoomLabel: $("#zoomLabel"),
@@ -137,6 +162,9 @@ const state = {
   trashCount: 0,
   totalSizeLabel: "0 B",
   paths: [],
+  characterLibrary: { configured: false, root: "", exists: false, items: [], total: 0 },
+  characterAssignKeys: [],
+  pendingCharacterAssignment: null,
   offset: 0,
   limit: 60,
   query: "",
@@ -585,6 +613,107 @@ async function pickScanPath() {
   }
 }
 
+function renderCharacterLibrary(library = state.characterLibrary) {
+  state.characterLibrary = {
+    configured: Boolean(library?.configured),
+    root: library?.root || "",
+    exists: Boolean(library?.exists),
+    items: Array.isArray(library?.items) ? library.items : [],
+    total: Number(library?.total || 0),
+  };
+  const current = state.characterLibrary;
+  elements.characterLibraryRoot.value = current.root;
+  elements.characterLibraryCount.textContent = `${current.total.toLocaleString("zh-CN")} 个角色`;
+  elements.characterLibraryHint.textContent = !current.configured
+    ? "选择一个已存在的文件夹作为角色库。"
+    : current.exists
+      ? "已配置。每个一级子文件夹代表一个角色。"
+      : "已配置的目录当前不可用，请重新选择。";
+
+  elements.characterOptions.replaceChildren();
+  elements.characterLibraryList.replaceChildren();
+  for (const item of current.items) {
+    const option = document.createElement("option");
+    option.value = item.name;
+    option.label = `${item.imageCount.toLocaleString("zh-CN")} 张图片`;
+    elements.characterOptions.append(option);
+
+    const row = document.createElement("div");
+    row.className = "character-library-item";
+    const name = document.createElement("strong");
+    name.textContent = item.name;
+    name.title = item.name;
+    const count = document.createElement("span");
+    count.textContent = `${item.imageCount.toLocaleString("zh-CN")} 张图片`;
+    row.append(name, count);
+    elements.characterLibraryList.append(row);
+  }
+  elements.characterLibraryEmpty.hidden = current.items.length > 0;
+  elements.characterLibraryList.hidden = current.items.length === 0;
+}
+
+async function loadCharacterLibrary() {
+  const payload = await api("/api/characters");
+  renderCharacterLibrary(payload);
+  return state.characterLibrary;
+}
+
+async function openCharacterLibrarySettings(preservePending = false) {
+  if (!preservePending) state.pendingCharacterAssignment = null;
+  try {
+    await loadCharacterLibrary();
+    if (!elements.characterLibraryDialog.open) elements.characterLibraryDialog.showModal();
+  } catch (error) {
+    toast(error.message, true);
+  }
+}
+
+async function pickCharacterLibrary() {
+  const original = elements.pickCharacterLibrary.textContent;
+  elements.pickCharacterLibrary.disabled = true;
+  elements.pickCharacterLibrary.textContent = "等待选择";
+  try {
+    const payload = await api("/api/paths/pick", {
+      method: "POST",
+      body: JSON.stringify({ purpose: "character" }),
+    });
+    if (!payload.cancelled && payload.path) elements.characterLibraryRoot.value = payload.path;
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    elements.pickCharacterLibrary.disabled = false;
+    elements.pickCharacterLibrary.textContent = original;
+  }
+}
+
+async function saveCharacterLibrary(event) {
+  event.preventDefault();
+  const root = elements.characterLibraryRoot.value.trim();
+  if (!root) return;
+  const original = elements.saveCharacterLibrary.textContent;
+  elements.saveCharacterLibrary.disabled = true;
+  elements.saveCharacterLibrary.textContent = "正在保存";
+  try {
+    const payload = await api("/api/characters/config", {
+      method: "POST",
+      body: JSON.stringify({ root }),
+    });
+    renderCharacterLibrary(payload);
+    toast("角色库已保存");
+    const pending = state.pendingCharacterAssignment;
+    state.pendingCharacterAssignment = null;
+    if (pending) {
+      elements.characterLibraryDialog.close();
+      await openCharacterAssignDialog(pending.keys, pending.label);
+    }
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    elements.saveCharacterLibrary.disabled = false;
+    elements.saveCharacterLibrary.textContent = original;
+  }
+}
+
 function renderActiveFilters() {
   const filters = [];
   if (state.folderRootId) filters.push({ key: "folder", label: `文件夹：${state.folderLabel}` });
@@ -737,6 +866,7 @@ function renderBatchBar() {
   elements.selectedCount.textContent = `已选 ${count.toLocaleString("zh-CN")} 张`;
   elements.batchSaveButton.disabled = count === 0;
   elements.batchZipButton.disabled = count === 0;
+  elements.batchCharacterButton.disabled = count === 0;
   elements.batchTagButton.disabled = count === 0;
   elements.batchDeleteButton.disabled = count === 0;
   elements.clearSelectionButton.disabled = count === 0;
@@ -1485,13 +1615,134 @@ async function deleteImage(item) {
   }
 }
 
-function selectedKeyChunks() {
-  const keys = [...state.selectedKeys];
+function keyChunks(keys) {
   const chunks = [];
   for (let index = 0; index < keys.length; index += 1000) {
     chunks.push(keys.slice(index, index + 1000));
   }
   return chunks;
+}
+
+function selectedKeyChunks() {
+  return keyChunks([...state.selectedKeys]);
+}
+
+function setCharacterAssignStatus(kind, title = "", text = "") {
+  elements.characterAssignStatus.hidden = !kind;
+  elements.characterAssignStatus.className = `batch-export-status${kind ? ` is-${kind}` : ""}`;
+  elements.characterAssignStatusTitle.textContent = title;
+  elements.characterAssignStatusText.textContent = text;
+}
+
+async function openCharacterAssignDialog(keys, label = "") {
+  const uniqueKeys = [...new Set((keys || []).filter(Boolean))];
+  if (!uniqueKeys.length) return;
+  try {
+    const library = await loadCharacterLibrary();
+    if (!library.configured || !library.exists) {
+      state.pendingCharacterAssignment = { keys: uniqueKeys, label };
+      toast("请先配置可用的角色库根目录");
+      await openCharacterLibrarySettings(true);
+      return;
+    }
+  } catch (error) {
+    toast(error.message, true);
+    return;
+  }
+
+  state.characterAssignKeys = uniqueKeys;
+  const count = uniqueKeys.length;
+  elements.characterAssignTitle.textContent = count === 1 ? "设为角色" : "批量添加到角色库";
+  elements.characterAssignSummary.textContent = count === 1
+    ? `将“${label || "所选图片"}”复制到指定角色目录。`
+    : `将已选的 ${count.toLocaleString("zh-CN")} 张图片复制到同一个角色目录。`;
+  elements.characterNameInput.value = "";
+  elements.characterNameInput.disabled = false;
+  elements.runCharacterAssign.disabled = false;
+  elements.runCharacterAssign.textContent = "添加到角色库";
+  elements.cancelCharacterAssign.disabled = false;
+  elements.cancelCharacterAssign.textContent = "取消";
+  setCharacterAssignStatus("");
+  if (!elements.characterAssignDialog.open) elements.characterAssignDialog.showModal();
+  window.setTimeout(() => elements.characterNameInput.focus(), 0);
+}
+
+async function assignCurrentImageToCharacter() {
+  if (!state.previewItem?.key) return;
+  await openCharacterAssignDialog([state.previewItem.key], state.previewItem.name);
+}
+
+async function assignSelectedToCharacter() {
+  if (!state.selectedKeys.size) return;
+  await openCharacterAssignDialog([...state.selectedKeys]);
+}
+
+async function runCharacterAssignment(event) {
+  event.preventDefault();
+  const character = elements.characterNameInput.value.trim();
+  const keys = [...state.characterAssignKeys];
+  if (!character || !keys.length) return;
+
+  const original = elements.runCharacterAssign.textContent;
+  elements.runCharacterAssign.disabled = true;
+  elements.cancelCharacterAssign.disabled = true;
+  elements.characterNameInput.disabled = true;
+  elements.runCharacterAssign.textContent = "正在复制";
+  setCharacterAssignStatus(
+    "working",
+    "正在添加到角色库",
+    `正在处理 ${keys.length.toLocaleString("zh-CN")} 张图片，请稍候。`,
+  );
+
+  let copied = 0;
+  let copiedSidecars = 0;
+  let alreadyPresent = 0;
+  let failed = 0;
+  let missing = 0;
+  let destination = "";
+  let createdCharacter = false;
+  try {
+    await new Promise((resolve) => window.requestAnimationFrame(() => resolve()));
+    for (const chunk of keyChunks(keys)) {
+      const payload = await api("/api/characters/assign", {
+        method: "POST",
+        body: JSON.stringify({ keys: chunk, character }),
+      });
+      copied += payload.copied;
+      copiedSidecars += payload.copiedSidecars;
+      alreadyPresent += payload.alreadyPresent;
+      failed += payload.failed;
+      missing += payload.missing;
+      destination = payload.destination;
+      createdCharacter ||= payload.createdCharacter;
+    }
+    await loadCharacterLibrary();
+    const skipped = failed + missing;
+    const details = [
+      `已复制 ${copied.toLocaleString("zh-CN")} 张图片`,
+      copiedSidecars ? `${copiedSidecars.toLocaleString("zh-CN")} 个提示词侧车文件` : "",
+      alreadyPresent ? `${alreadyPresent.toLocaleString("zh-CN")} 张已在目标目录` : "",
+      skipped ? `${skipped.toLocaleString("zh-CN")} 张未成功` : "",
+      destination,
+    ].filter(Boolean);
+    setCharacterAssignStatus(
+      "success",
+      createdCharacter ? `已创建角色“${character}”并完成复制` : `已添加到角色“${character}”`,
+      details.join("\n"),
+    );
+    if (keys.length > 1) clearSelection();
+    elements.cancelCharacterAssign.textContent = "关闭";
+    elements.runCharacterAssign.textContent = "再次添加";
+    toast(`已将 ${copied.toLocaleString("zh-CN")} 张图片添加到角色库`, skipped > 0);
+  } catch (error) {
+    setCharacterAssignStatus("error", "添加角色失败", error.message || "未知错误");
+    elements.runCharacterAssign.textContent = original;
+    toast(error.message, true);
+  } finally {
+    elements.runCharacterAssign.disabled = false;
+    elements.cancelCharacterAssign.disabled = false;
+    elements.characterNameInput.disabled = false;
+  }
 }
 
 
@@ -1953,6 +2204,13 @@ elements.addScanPathButton.addEventListener("click", () => showPathEditor());
 elements.cancelPathEdit.addEventListener("click", hidePathEditor);
 elements.scanPathForm.addEventListener("submit", savePathSettings);
 elements.pickScanPath.addEventListener("click", pickScanPath);
+elements.characterLibraryButton.addEventListener("click", () => openCharacterLibrarySettings());
+elements.closeCharacterLibrary.addEventListener("click", () => {
+  state.pendingCharacterAssignment = null;
+  elements.characterLibraryDialog.close();
+});
+elements.characterLibraryForm.addEventListener("submit", saveCharacterLibrary);
+elements.pickCharacterLibrary.addEventListener("click", pickCharacterLibrary);
 elements.clearCategory.addEventListener("click", () => {
   state.category = "";
   state.folderRootId = "";
@@ -1966,6 +2224,7 @@ elements.selectAllVisible.addEventListener("change", () => {
 elements.clearSelectionButton.addEventListener("click", () => clearSelection());
 elements.batchSaveButton.addEventListener("click", () => openBatchExportDialog("copy"));
 elements.batchZipButton.addEventListener("click", () => openBatchExportDialog("zip"));
+elements.batchCharacterButton.addEventListener("click", assignSelectedToCharacter);
 elements.batchTagButton.addEventListener("click", openBatchTagDialog);
 elements.batchDeleteButton.addEventListener("click", deleteSelectedImages);
 elements.cancelBatchExport.addEventListener("click", () => elements.batchExportDialog.close());
@@ -1973,6 +2232,8 @@ elements.pickBatchExportPath.addEventListener("click", pickBatchExportDirectory)
 elements.batchExportForm.addEventListener("submit", runBatchExport);
 elements.cancelBatchTag.addEventListener("click", () => elements.batchTagDialog.close());
 elements.batchTagForm.addEventListener("submit", saveBatchTags);
+elements.cancelCharacterAssign.addEventListener("click", () => elements.characterAssignDialog.close());
+elements.characterAssignForm.addEventListener("submit", runCharacterAssignment);
 elements.emptyTrash.addEventListener("click", emptyTrash);
 $("#resetFiltersButton").addEventListener("click", resetFilters);
 $("#retryButton").addEventListener("click", () => loadImages(true));
@@ -2002,6 +2263,7 @@ elements.editTags.addEventListener("click", showTagEditor);
 elements.cancelTagEdit.addEventListener("click", hideTagEditor);
 elements.tagForm.addEventListener("submit", saveCurrentTags);
 elements.copyPrompt.addEventListener("click", copyPrompt);
+elements.assignCharacter.addEventListener("click", assignCurrentImageToCharacter);
 elements.reveal.addEventListener("click", revealCurrent);
 elements.delete.addEventListener("click", deleteCurrentImage);
 $("#zoomIn").addEventListener("click", () => changeZoom(state.zoom * 1.2));
@@ -2071,6 +2333,17 @@ elements.pathSettingsDialog.addEventListener("click", (event) => {
   if (event.target === elements.pathSettingsDialog) elements.pathSettingsDialog.close();
 });
 
+elements.characterLibraryDialog.addEventListener("click", (event) => {
+  if (event.target === elements.characterLibraryDialog) {
+    state.pendingCharacterAssignment = null;
+    elements.characterLibraryDialog.close();
+  }
+});
+
+elements.characterLibraryDialog.addEventListener("cancel", () => {
+  state.pendingCharacterAssignment = null;
+});
+
 elements.tagManagerDialog.addEventListener("click", (event) => {
   if (event.target === elements.tagManagerDialog) elements.tagManagerDialog.close();
 });
@@ -2078,6 +2351,20 @@ elements.tagManagerDialog.addEventListener("close", hideTagRenameForm);
 
 elements.batchTagDialog.addEventListener("click", (event) => {
   if (event.target === elements.batchTagDialog) elements.batchTagDialog.close();
+});
+
+elements.characterAssignDialog.addEventListener("click", (event) => {
+  if (event.target === elements.characterAssignDialog && !elements.runCharacterAssign.disabled) {
+    elements.characterAssignDialog.close();
+  }
+});
+
+elements.characterAssignDialog.addEventListener("cancel", (event) => {
+  if (elements.runCharacterAssign.disabled) event.preventDefault();
+});
+
+elements.characterAssignDialog.addEventListener("close", () => {
+  state.characterAssignKeys = [];
 });
 
 elements.batchExportDialog.addEventListener("click", (event) => {
@@ -2120,9 +2407,11 @@ async function initialize() {
   try {
     const config = await api("/api/config");
     state.paths = config.paths || [];
+    renderCharacterLibrary(config.characterLibrary);
     updateDefaultPathDisplay();
     elements.pickScanPath.hidden = !config.nativeFolderPicker;
     elements.pickBatchExportPath.hidden = !config.nativeFolderPicker;
+    elements.pickCharacterLibrary.hidden = !config.nativeFolderPicker;
     elements.searchShortcut.textContent = config.platform === "darwin" ? "⌘ K" : "Ctrl K";
     elements.reveal.textContent = config.platform === "darwin"
       ? "在 Finder 中显示"

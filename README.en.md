@@ -1,6 +1,5 @@
 # Codex Image Gallery
 
-
 A local-first web gallery for Codex and AI-generated images. It scans folders you choose and turns scattered image files into a searchable library with categories, prompt metadata, favorites, custom tags, full-image preview, and a recoverable trash workflow.
 
 [中文说明](README.md)
@@ -15,6 +14,7 @@ A local-first web gallery for Codex and AI-generated images. It scans folders yo
 - Read prompt metadata from adjacent JSON sidecar files
 - Favorite images and edit per-image tags
 - Select visible images to copy into a chosen folder, package as ZIP, add tags, or move to the recoverable trash in batches
+- Configure a character library and copy one or many images into an existing or newly created character folder
 - Search, rename, and delete tags from a central tag manager
 - Fit portrait, landscape, ultra-wide, and ultra-tall images in the preview
 - Generate local WebP thumbnails and load large libraries incrementally
@@ -28,8 +28,9 @@ A local-first web gallery for Codex and AI-generated images. It scans folders yo
 
 Python 3.10 or newer is required. Pillow is recommended for thumbnail generation; the app can still run without it.
 
+Clone or download the repository, then run these commands from the project root:
+
 ```bash
-cd codex-image-gallery
 python3 -m pip install -r requirements.txt
 python3 server.py --open
 ```
@@ -37,6 +38,12 @@ python3 server.py --open
 You can also use `start.command` on macOS, `start.sh` on Linux, or `start.bat` on Windows. The default URL is [http://127.0.0.1:4177](http://127.0.0.1:4177).
 
 On a fresh install, `~/Pictures` is provided as the default scan path. You can change it, add more paths, or remove paths from the settings dialog.
+
+## Character library
+
+Open **Character library settings** in the sidebar and select an existing folder as the library root. Each direct child folder represents one character.
+
+Use **Set as character** in an image preview, or select multiple images and choose **Add to character library**. You can choose an existing character or enter a new name. Missing character folders are created automatically. Images and available prompt JSON sidecars are copied without overwriting existing files; duplicate filenames receive a numeric suffix.
 
 ## Local data and privacy
 
